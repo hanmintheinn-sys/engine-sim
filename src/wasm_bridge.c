@@ -26,9 +26,35 @@ static double         g_audio_dc_prev_y  = 0.0;
 static int            g_initialized      = 0;
 static int            g_cl_initialized   = 0;
 static int            g_active_mode      = 0; /* 0 = legacy SimState, 1 = Phase 5C SimClosedLoop */
+static double         g_cl_spark_vis_s[KIN_MAX_CYL];
+static double         g_cl_inj_vis_s[KIN_MAX_CYL];
+static double         g_cl_knock_vis_s   = 0.0;
+static uint32_t       g_cl_trace_count   = 0u;
+
+static void cl_pack_trace16(const SimClosedLoop *cl, double out[16])
+{
+    double vd = (cl->crank_cfg.V_d > 1.0e-9) ? cl->crank_cfg.V_d : 1.0e-9;
+    out[0]  = cl->crank.theta;
+    out[1]  = cl->clk.time_s;
+    out[2]  = cl->sock_next.p_cyl_pa[0];
+    out[3]  = cl->sock_next.env_out.T_amb_K;
+    out[4]  = cl->sock_next.V_cyl_m3[0] / vd;
+    out[5]  = cl->sock_next.intake_out.mdot_maf_kgs;
+    out[6]  = cl->sock_next.exh_mdot_avg_kgs;
+    out[7]  = cl->sock_next.intake_out.p_man_pa;
+    out[8]  = cl->sock_next.exh_T_avg_K;
+    out[9]  = cl->sock_next.exh_out.p_exh_man_pa;
+    out[10] = cl->sock_next.exh_out.omega_turbo_rads;
+    out[11] = cl->crank.tau_gas_total;
+    out[12] = cl->sock_next.ecu_ctrl_out.etc_cmd;
+    out[13] = cl->sock_next.exh_out.P_comp_W;
+    out[14] = (double)cl->flags;
+    out[15] = cl->crank.omega;
+}
 
 static void reset_bridge_buffers(void)
 {
+    int k;
     memset(g_trace_ring, 0, sizeof(g_trace_ring));
     memset(g_pose_f32, 0, sizeof(g_pose_f32));
     memset(g_audio_ring, 0, sizeof(g_audio_ring));
@@ -37,7 +63,51 @@ static void reset_bridge_buffers(void)
     g_audio_write_idx  = 0u;
     g_audio_dc_prev_x  = 0.0;
     g_audio_dc_prev_y  = 0.0;
-    sim_pack_trace16(&g_sim, &g_trace_ring[0]);
+    g_cl_trace_count   = 0u;
+    g_cl_knock_vis_s   = 0.0;
+    for (k = 0; k < KIN_MAX_CYL; ++k) {
+        g_cl_spark_vis_s[k] = 0.0;
+        g_cl_inj_vis_s[k]   = 0.0;
+    }
+    if (g_active_mode == 1 && g_cl_initialized) {
+        cl_pack_trace16(&g_cl, &g_trace_ring[0]);
+        g_cl_trace_count = 1u;
+    } else if (g_initialized) {
+        sim_pack_trace16(&g_sim, &g_trace_ring[0]);
+    }
+}
+
+static double compute_cl_exhaust_audio_sample(void)
+{
+    const int n_cyl = g_cl.crank_cfg.n_cyl;
+    double omega_abs = fabs(g_cl.crank.omega);
+    double sum = 0.0;
+    double x_raw;
+    int k;
+
+    if (!g_cl_initialized || n_cyl <= 0) {
+        return 0.0;
+    }
+
+    for (k = 0; k < n_cyl; ++k) {
+        double lift_ex = g_cl.pose[k].lift_ex;
+        double p_cyl   = g_cl.sock_next.p_cyl_pa[k];
+        double dp      = core_max(0.0, p_cyl - CORE_P_ATM);
+        double m_exh   = core_max(0.0, g_cl.sock_next.comb_out[k].mdot_exh_kgs);
+        double bank_gain = (g_cl.crank_cfg.bank_angle[k] > 0.0) ? 1.08 :
+                           ((g_cl.crank_cfg.bank_angle[k] < 0.0) ? 0.92 : 1.0);
+        sum += bank_gain * (dp * (lift_ex / 0.010) + m_exh * 1.2e6);
+    }
+    sum += 0.25 * core_max(0.0, g_cl.sock_next.exh_out.p_exh_man_pa - CORE_P_ATM);
+    x_raw = sum / ((double)n_cyl * 3.0e5);
+
+    if (!isfinite(x_raw) || omega_abs < 3.0) {
+        x_raw = 0.0;
+    } else {
+        double gate = core_clamp((omega_abs - 3.0) / 7.0, 0.0, 1.0);
+        x_raw *= gate;
+    }
+    return x_raw;
 }
 
 static double compute_exhaust_audio_sample(void)
@@ -111,9 +181,15 @@ static double compute_exhaust_audio_sample(void)
     return x_raw;
 }
 
+static void refresh_cl_pose_f32(void);
+
 EMSCRIPTEN_KEEPALIVE
 void wasm_pack_pose_f32(void)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        refresh_cl_pose_f32();
+        return;
+    }
     const double *src = (const double *)g_sim.pose;
     int total = g_sim.crank_cfg.n_cyl * POSE_STRIDE;
     int i;
@@ -319,7 +395,39 @@ EMSCRIPTEN_KEEPALIVE
 uint32_t wasm_get_flags(void)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
-        return g_cl_telem.flags;
+        uint32_t f = g_cl_telem.flags | (uint32_t)g_cl.crank.flags;
+        int k;
+        int any_knock = (g_cl_knock_vis_s > 0.0 || g_cl.sock_next.knock_detected) ? 1 : 0;
+        for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+            if (g_cl.comb[k].out.knock_flag) {
+                any_knock = 1;
+            }
+        }
+        if (!g_cl.ctrl_key_run) {
+            f |= (uint32_t)SIM_WARN_SAFE_BOOT;
+        }
+        if (g_cl_telem.sync_mode == 0 && fabs(g_cl.crank.omega) > 5.0 && g_cl.ctrl_key_run) {
+            f |= (uint32_t)SIM_WARN_SYNC_LOSS;
+        }
+        if (any_knock) {
+            f |= (uint32_t)SIM_WARN_KNOCK;
+        }
+        if (g_cl.sock_next.ecu_ctrl_out.rev_limit_active) {
+            f |= (uint32_t)(SIM_WARN_REV_LIMIT | SIM_WARN_FUEL_CUT);
+        }
+        if (g_cl_telem.limp_home) {
+            f |= (uint32_t)SIM_WARN_ETC_FAULT;
+        }
+        if (g_cl_telem.dtc_count > 0 || g_cl_telem.mil_on) {
+            f |= (uint32_t)SIM_WARN_SENSOR_FAULT;
+        }
+        if (g_cl.sock_next.smoke_out.dpf_clogged_flag || g_cl_telem.opacity_pct > 25.0) {
+            f |= (uint32_t)SIM_WARN_SMOKE_LIMIT;
+        }
+        if (g_cl.sock_next.exh_out.overboost_flag) {
+            f |= (uint32_t)SIM_WARN_TURBO_SURGE;
+        }
+        return f;
     }
     return g_sim.flags;
 }
@@ -356,6 +464,15 @@ uint32_t wasm_get_n_steps(void)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
         return (uint32_t)g_cl_telem.tick;
+    }
+    return (uint32_t)g_sim.n_steps;
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_get_trace_sample_count(void)
+{
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return g_cl_trace_count;
     }
     return (uint32_t)g_sim.n_steps;
 }
@@ -435,6 +552,9 @@ double wasm_get_wg_duty(void)
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_p_inj_pa(void)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return g_cl_telem.p_rail_pa;
+    }
     if (!g_initialized) {
         return 0.0;
     }
@@ -444,82 +564,97 @@ double wasm_get_p_inj_pa(void)
 EMSCRIPTEN_KEEPALIVE
 int wasm_get_wiebe_terms(void)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 2 : 1;
+    }
     if (!g_initialized) {
         return 0;
     }
     return (int)g_sim.cyl[0].multi_wiebe.n_terms;
 }
 
+static const CrankConfig *active_crank_cfg(void)
+{
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return &g_cl.crank_cfg;
+    }
+    return &g_sim.crank_cfg;
+}
+
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_cyl_bank_angle(int k)
 {
-    if (k < 0 || k >= g_sim.crank_cfg.n_cyl) {
+    const CrankConfig *cfg = active_crank_cfg();
+    if (k < 0 || k >= cfg->n_cyl) {
         return 0.0;
     }
-    return g_sim.crank_cfg.bank_angle[k];
+    return cfg->bank_angle[k];
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_cyl_pin_phase(int k)
 {
-    if (k < 0 || k >= g_sim.crank_cfg.n_cyl) {
+    const CrankConfig *cfg = active_crank_cfg();
+    if (k < 0 || k >= cfg->n_cyl) {
         return 0.0;
     }
-    return g_sim.crank_cfg.pin_phase[k];
+    return cfg->pin_phase[k];
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_cyl_z_pos(int k)
 {
-    if (k < 0 || k >= g_sim.crank_cfg.n_cyl) {
+    const CrankConfig *cfg = active_crank_cfg();
+    if (k < 0 || k >= cfg->n_cyl) {
         return 0.0;
     }
-    return g_sim.crank_cfg.z_pos[k];
+    return cfg->z_pos[k];
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_cyl_fire_offset(int k)
 {
-    if (k < 0 || k >= g_sim.crank_cfg.n_cyl) {
+    const CrankConfig *cfg = active_crank_cfg();
+    if (k < 0 || k >= cfg->n_cyl) {
         return 0.0;
     }
-    return g_sim.crank_cfg.fire_offset[k];
+    return cfg->fire_offset[k];
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_bore(void)
 {
-    return g_sim.crank_cfg.B;
+    return active_crank_cfg()->B;
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_stroke(void)
 {
-    return g_sim.crank_cfg.S;
+    return active_crank_cfg()->S;
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_conrod(void)
 {
-    return g_sim.crank_cfg.l;
+    return active_crank_cfg()->l;
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_s_tdc(void)
 {
-    return g_sim.crank_cfg.s_tdc;
+    return active_crank_cfg()->s_tdc;
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_e_pin(void)
 {
-    return g_sim.crank_cfg.e_pin;
+    return active_crank_cfg()->e_pin;
 }
 
 EMSCRIPTEN_KEEPALIVE
 double wasm_get_geom_cr(void)
 {
-    return g_sim.crank_cfg.cr;
+    return active_crank_cfg()->cr;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -537,6 +672,9 @@ void wasm_sim_set_physics_mode(int mode)
 EMSCRIPTEN_KEEPALIVE
 int wasm_get_physics_mode(void)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return 0;
+    }
     if (!g_initialized) {
         return (int)SIM_PHYS_FAST_MVEM;
     }
@@ -549,6 +687,9 @@ double wasm_get_runner_in_p(int cyl_idx)
     const Pipe1D *p;
     double r, u, press, T, a;
 
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return g_cl.sock_next.intake_out.p_man_pa;
+    }
     if (!g_initialized || cyl_idx < 0 || cyl_idx >= g_sim.crank_cfg.n_cyl) {
         return CORE_P_ATM;
     }
@@ -567,6 +708,9 @@ double wasm_get_runner_ex_p(int cyl_idx)
     const Pipe1D *p;
     double r, u, press, T, a;
 
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return g_cl.sock_next.exh_out.p_exh_man_pa;
+    }
     if (!g_initialized || cyl_idx < 0 || cyl_idx >= g_sim.crank_cfg.n_cyl) {
         return CORE_P_ATM;
     }
@@ -586,6 +730,20 @@ double wasm_get_runner_ex_p(int cyl_idx)
 EMSCRIPTEN_KEEPALIVE
 double wasm_sil_get_sensor_v(int sock_id)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        switch (sock_id) {
+        case 0: return g_cl.harness.out.v_sens_ecu_V[HPIN_CKP];
+        case 1: return g_cl.harness.out.v_sens_ecu_V[HPIN_CMP];
+        case 2: return g_cl.harness.out.v_sens_ecu_V[HPIN_MAP];
+        case 3: return g_cl.harness.out.v_sens_ecu_V[HPIN_CLT];
+        case 4: {
+            double denom = (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 2.0e8 : 1.0e6;
+            return 0.5 + 4.0 * core_clamp(g_cl_telem.p_rail_pa / denom, 0.0, 1.0);
+        }
+        case 5: return g_cl.harness.out.v_sens_ecu_V[HPIN_O2];
+        default: return 0.0;
+        }
+    }
     if (!g_initialized || sock_id < 0 || sock_id >= g_sim.sil_bench.bus.n_sockets) {
         return 0.0;
     }
@@ -595,6 +753,12 @@ double wasm_sil_get_sensor_v(int sock_id)
 EMSCRIPTEN_KEEPALIVE
 double wasm_sil_get_sensor_aux1(int sock_id)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        if (sock_id == 0) {
+            return fabs(g_cl.harness.out.v_sens_ecu_V[HPIN_CKP]);
+        }
+        return wasm_sil_get_sensor_v(sock_id);
+    }
     if (!g_initialized || sock_id < 0 || sock_id >= g_sim.sil_bench.bus.n_sockets) {
         return 0.0;
     }
@@ -604,6 +768,21 @@ double wasm_sil_get_sensor_aux1(int sock_id)
 EMSCRIPTEN_KEEPALIVE
 void wasm_sil_set_fault(int sock_id, int fault_flags)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        WireFaultType wf = WIRE_FAULT_NONE;
+        if (fault_flags == SOCK_FAULT_OPEN) wf = WIRE_FAULT_OPEN;
+        else if (fault_flags == SOCK_FAULT_SHORT_GND) wf = WIRE_FAULT_SHORT_GND;
+        else if (fault_flags == SOCK_FAULT_SHORT_VBATT) wf = WIRE_FAULT_SHORT_VBATT;
+        switch (sock_id) {
+        case 0: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CKP, wf); break;
+        case 1: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CMP, wf); break;
+        case 2: sim_cl_set_harness_sens_fault(&g_cl, HPIN_MAP, wf); break;
+        case 3: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CLT, wf); break;
+        case 5: sim_cl_set_harness_sens_fault(&g_cl, HPIN_O2, wf);  break;
+        default: break;
+        }
+        return;
+    }
     if (!g_initialized || sock_id < 0 || sock_id >= g_sim.sil_bench.bus.n_sockets) {
         return;
     }
@@ -618,6 +797,9 @@ void wasm_sil_set_fault(int sock_id, int fault_flags)
 EMSCRIPTEN_KEEPALIVE
 int wasm_sil_get_part_count(void)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return HARNESS_SENS_COUNT + HARNESS_ACT_COUNT;
+    }
     if (!g_initialized) {
         return 0;
     }
@@ -627,6 +809,9 @@ int wasm_sil_get_part_count(void)
 EMSCRIPTEN_KEEPALIVE
 int wasm_sil_get_default_sock_id(int sensor_idx)
 {
+    if (g_active_mode == 1 && g_cl_initialized) {
+        return (sensor_idx >= 0 && sensor_idx <= 5) ? sensor_idx : -1;
+    }
     if (!g_initialized) {
         return -1;
     }
@@ -657,6 +842,74 @@ static void refresh_cl_pose_f32(void)
     }
 }
 
+static void record_scope_sample(void);
+static void obd_ff_update(void);
+EMSCRIPTEN_KEEPALIVE void wasm_cl_scope_reset(void);
+
+static void cl_on_tick_post_step(void)
+{
+    const double dt_tick = 5.0e-5;
+    const int n_cyl = g_cl.crank_cfg.n_cyl;
+    int k;
+    int any_knock = g_cl.sock_next.knock_detected ? 1 : 0;
+
+    for (k = 0; k < n_cyl && k < KIN_MAX_CYL; ++k) {
+        if (g_cl_spark_vis_s[k] > 0.0) {
+            g_cl_spark_vis_s[k] -= dt_tick;
+            if (g_cl_spark_vis_s[k] < 0.0) {
+                g_cl_spark_vis_s[k] = 0.0;
+            }
+        }
+        if (g_cl.sock_next.ign_out[k].spark_fired) {
+            g_cl_spark_vis_s[k] = core_max(g_cl.sock_next.ign_out[k].arc_duration_s, 0.020);
+        }
+        if (g_cl_inj_vis_s[k] > 0.0) {
+            g_cl_inj_vis_s[k] -= dt_tick;
+            if (g_cl_inj_vis_s[k] < 0.0) {
+                g_cl_inj_vis_s[k] = 0.0;
+            }
+        }
+        if (g_cl.sock_next.mdot_fuel_cmd_inst_kgs[k] > 1.0e-7) {
+            g_cl_inj_vis_s[k] = 0.020;
+        }
+        if (g_cl.comb[k].out.knock_flag) {
+            any_knock = 1;
+        }
+    }
+
+    if (g_cl_knock_vis_s > 0.0) {
+        g_cl_knock_vis_s -= dt_tick;
+        if (g_cl_knock_vis_s < 0.0) {
+            g_cl_knock_vis_s = 0.0;
+        }
+    }
+    if (any_knock) {
+        g_cl_knock_vis_s = 0.060;
+    }
+
+    if ((g_cl.clk.tick % 5ULL) == 0ULL) {
+        cl_pack_trace16(&g_cl, &g_trace_ring[g_trace_write_idx * WASM_TRACE_STRIDE]);
+        g_trace_latest_idx = g_trace_write_idx;
+        g_trace_write_idx  = (g_trace_write_idx + 1u) % WASM_TRACE_RING_CAP;
+        g_cl_trace_count++;
+
+        {
+            double x_raw = compute_cl_exhaust_audio_sample();
+            double y = x_raw - g_audio_dc_prev_x + 0.965 * g_audio_dc_prev_y;
+            if (!isfinite(y)) {
+                y = 0.0;
+                g_audio_dc_prev_x = 0.0;
+                g_audio_dc_prev_y = 0.0;
+            } else {
+                g_audio_dc_prev_x = x_raw;
+                g_audio_dc_prev_y = y;
+            }
+            g_audio_ring[g_audio_write_idx & (uint32_t)(WASM_AUDIO_RING_LEN - 1)] = (float)y;
+            g_audio_write_idx++;
+        }
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE
 int wasm_cl_init(int layout, int eng_type, double T_init_K, uint32_t seed)
 {
@@ -671,6 +924,8 @@ int wasm_cl_init(int layout, int eng_type, double T_init_K, uint32_t seed)
     g_cl_initialized = 1;
     g_active_mode    = 1;
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    wasm_cl_scope_reset();
+    reset_bridge_buffers();
     refresh_cl_pose_f32();
     return 0;
 }
@@ -685,6 +940,8 @@ void wasm_cl_reset(uint32_t seed)
     g_active_mode = 1;
     sim_cl_reset(&g_cl, (uint64_t)seed);
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    wasm_cl_scope_reset();
+    reset_bridge_buffers();
     refresh_cl_pose_f32();
 }
 
@@ -708,17 +965,37 @@ int wasm_cl_step_tick(void)
     }
     rc = sim_cl_step_tick(&g_cl);
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    record_scope_sample();
+    cl_on_tick_post_step();
+    obd_ff_update();
+    refresh_cl_pose_f32();
     return rc;
 }
 
 EMSCRIPTEN_KEEPALIVE
 int wasm_cl_step_duration(double duration_s)
 {
-    int rc;
-    if (!g_cl_initialized) {
+    uint64_t n_ticks, i;
+    double dt_base;
+    int rc = 0;
+
+    if (!g_cl_initialized || !isfinite(duration_s) || duration_s < 0.0) {
         return (int)SIM_ERR_CONFIG;
     }
-    rc = sim_cl_step_duration(&g_cl, duration_s);
+    dt_base = (double)g_cl.clk.cfg.dt_ns * 1.0e-9;
+    if (dt_base <= 0.0) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    n_ticks = (uint64_t)floor(duration_s / dt_base + 0.5);
+    for (i = 0ULL; i < n_ticks; ++i) {
+        rc = sim_cl_step_tick(&g_cl);
+        if (rc != 0) {
+            break;
+        }
+        record_scope_sample();
+        cl_on_tick_post_step();
+        obd_ff_update();
+    }
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
     refresh_cl_pose_f32();
     return rc;
@@ -733,6 +1010,13 @@ int wasm_cl_step_frame(double frame_dt)
     }
     steps = sim_cl_step_host_frame(&g_cl, frame_dt);
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    if (steps > 0) {
+        cl_pack_trace16(&g_cl, &g_trace_ring[g_trace_write_idx * WASM_TRACE_STRIDE]);
+        g_trace_latest_idx = g_trace_write_idx;
+        g_trace_write_idx  = (g_trace_write_idx + 1u) % WASM_TRACE_RING_CAP;
+        g_cl_trace_count++;
+        obd_ff_update();
+    }
     refresh_cl_pose_f32();
     return steps;
 }
@@ -1035,7 +1319,7 @@ void wasm_cl_scope_reset(void)
 static void record_scope_sample(void)
 {
     uint32_t slot = (g_scope_write_idx % WASM_SCOPE_CAP) * WASM_SCOPE_CH;
-    double v_bus  = (g_cl_telem.v_batt_V > 1.0) ? g_cl_telem.v_batt_V : 12.0;
+    double v_bus  = (g_cl.sock_next.v_bus_V > 1.0) ? g_cl.sock_next.v_bus_V : 12.0;
 
     WireFaultType f_ign = g_cl.harness.cfg.act[HPACT_IGN1].fault;
     WireFaultType f_inj = g_cl.harness.cfg.act[HPACT_INJ1].fault;
@@ -1066,15 +1350,21 @@ int wasm_cl_step_scope_frame(double frame_dt)
     if (!g_cl_initialized) {
         return 0;
     }
-    if (frame_dt < 0.0) frame_dt = 0.0;
+    if (!isfinite(frame_dt) || frame_dt < 0.0) frame_dt = 0.0;
     if (frame_dt > 0.05) frame_dt = 0.05;
     g_scope_acc_s += frame_dt;
 
-    while (g_scope_acc_s >= dt_tick && steps < 1000) {
-        (void)sim_cl_step_tick(&g_cl);
+    while ((g_scope_acc_s + 1.0e-12) >= dt_tick && steps < 1024) {
+        if (sim_cl_step_tick(&g_cl) != 0) {
+            break;
+        }
         record_scope_sample();
+        cl_on_tick_post_step();
         obd_ff_update();
         g_scope_acc_s -= dt_tick;
+        if (g_scope_acc_s < 0.0) {
+            g_scope_acc_s = 0.0;
+        }
         steps++;
     }
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
@@ -1141,5 +1431,142 @@ double wasm_cl_get_extra_telem(int idx)
         case 8:  return g_cl.ecu_ctrl.out.inj_pw_s * 1.0e3;
         case 9:  return g_cl.comb[0].out.p_cyl_pa * 1.0e-5;
         default: return 0.0;
+    }
+}
+
+/* Compact 3D Visual Effect Telemetry Getters & Quick Smoke Demo Helper */
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_cyl_p_bar(int k)
+{
+    if (!g_cl_initialized || k < 0 || k >= g_cl.crank_cfg.n_cyl || k >= KIN_MAX_CYL) {
+        return 1.01325;
+    }
+    return g_cl.sock_next.p_cyl_pa[k] * 1.0e-5;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_cyl_t_k(int k)
+{
+    if (!g_cl_initialized || k < 0 || k >= g_cl.crank_cfg.n_cyl || k >= KIN_MAX_CYL) {
+        return CORE_T_REF;
+    }
+    return g_cl.sock_next.T_cyl_K[k];
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_cyl_spark(int k)
+{
+    if (!g_cl_initialized || k < 0 || k >= g_cl.crank_cfg.n_cyl || k >= KIN_MAX_CYL) {
+        return 0;
+    }
+    if (g_cl.sock_next.ign_out[k].spark_fired || g_cl_spark_vis_s[k] > 0.0) {
+        return 1;
+    }
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_cyl_inj(int k)
+{
+    if (!g_cl_initialized || k < 0 || k >= g_cl.crank_cfg.n_cyl || k >= KIN_MAX_CYL) {
+        return 0;
+    }
+    if (g_cl.sock_next.mdot_fuel_cmd_inst_kgs[k] > 1.0e-7 || g_cl_inj_vis_s[k] > 0.0) {
+        return 1;
+    }
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_exh_temp_k(void)
+{
+    if (!g_cl_initialized) {
+        return CORE_T_REF;
+    }
+    return g_cl.sock_next.exh_T_avg_K;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_exh_mdot_kgs(void)
+{
+    if (!g_cl_initialized) {
+        return 0.0;
+    }
+    return g_cl.sock_next.exh_mdot_avg_kgs;
+}
+
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_crank_torque_nm(void)
+{
+    if (!g_cl_initialized) {
+        return 0.0;
+    }
+    return g_cl.crank.tau_gas_total;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_knock_flag(void)
+{
+    int k;
+    if (!g_cl_initialized) {
+        return 0;
+    }
+    if (g_cl_knock_vis_s > 0.0 || g_cl.sock_next.knock_detected) {
+        return 1;
+    }
+    for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+        if (g_cl.comb[k].out.knock_flag) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_set_smoke_demo(int demo_id)
+{
+    int is_diesel, k;
+    if (!g_cl_initialized) {
+        return;
+    }
+    is_diesel = (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
+
+    /* Reset demo-touched parameters cleanly to nominal baselines */
+    g_cl.ecu_ctrl.cfg.afr_stoich     = is_diesel ? 14.5 : 14.7;
+    g_cl.ecu_ctrl.ltft               = 0.0;
+    g_cl.ecu_ctrl.stft_i             = 0.0;
+    g_cl.exh.cfg.fault_o2_open       = 0;
+    g_cl.exh.cfg.fault_wg_stuck_open = 0;
+    g_cl.intake.cfg.filter_clog_frac = 0.0;
+    g_cl.smoke.cfg.fault_dpf_removed = 0;
+    g_cl.smoke.cfg.lambda_soot_onset = is_diesel ? 1.15 : 0.92;
+    g_cl.smoke.cfg.k_soot_yield      = is_diesel ? 0.045 : 0.025;
+    g_cl.smoke.cfg.sigma_blue_m2_kg  = 3200.0;
+    g_cl.block_head.cfg.fault_gasket_blown = 0;
+    for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+        g_cl.piston_ring[k].cfg.fault_ring_stuck = 0;
+        g_cl.piston_ring[k].cfg.ring_wear_frac   = 0.0;
+    }
+
+    if (demo_id == 1) {
+        /* Rich / Black Soot Smoke */
+        g_cl.ecu_ctrl.cfg.afr_stoich     = 8.5;
+        g_cl.exh.cfg.fault_o2_open       = 1;
+        g_cl.exh.cfg.fault_wg_stuck_open = 1;
+        g_cl.smoke.cfg.fault_dpf_removed = 1;
+        g_cl.smoke.cfg.k_soot_yield      = is_diesel ? 0.085 : 0.075;
+        if (is_diesel) {
+            g_cl.smoke.cfg.lambda_soot_onset = 4.20;
+        }
+    } else if (demo_id == 2) {
+        /* Oil Burn / Blue Smoke */
+        for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+            g_cl.piston_ring[k].cfg.fault_ring_stuck = 1;
+            g_cl.piston_ring[k].cfg.ring_wear_frac   = 1.0;
+        }
+        g_cl.smoke.cfg.sigma_blue_m2_kg = 28000.0;
+    } else if (demo_id == 3) {
+        /* Head Gasket / White Coolant Steam */
+        sim_cl_set_engine_fault(&g_cl, CL_FAULT_HEAD_GASKET_BLOWN, 1.0);
     }
 }
