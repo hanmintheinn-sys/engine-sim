@@ -1,0 +1,244 @@
+CC      := gcc
+CFLAGS  := -O2 -std=c99 -fno-fast-math -ffp-contract=off -fexcess-precision=standard \
+           -Wall -Wextra -Werror -Isrc -MMD -MP
+LDFLAGS := -lm
+
+BUILD_DIR := build
+
+EMCC         := emcc
+WASM_CFLAGS  := -O2 -std=c99 -fno-fast-math -ffp-contract=off -Wall -Wextra -Werror -Isrc
+WASM_LDFLAGS := -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,node \
+  -sINITIAL_MEMORY=33554432 -sALLOW_MEMORY_GROWTH=0 \
+  -sEXPORTED_RUNTIME_METHODS='["HEAPF64","HEAPF32"]'
+WASM_OUT     := web/engine_core.mjs
+
+CORE_SRCS := \
+	src/core_pipe1d.c \
+	src/core_thermo.c \
+	src/core_comb.c \
+	src/core_ht.c \
+	src/core_cyl0d.c \
+	src/core_turbo.c \
+	src/core_valve_kin.c \
+	src/core_kin.c \
+	src/core_ecu.c \
+	src/core_env_clock.c \
+	src/core_trigger_wheel.c \
+	src/core_flywheel_starter.c \
+	src/core_pulley_damper.c \
+	src/core_timing_drive.c \
+	src/core_elec_power.c \
+	src/core_elec_signal.c \
+	src/core_ignition.c \
+	src/core_fuel_delivery.c \
+	src/core_combustion.c \
+	src/core_intake_air.c \
+	src/core_exhaust_turbo.c \
+	src/core_piston_ring.c \
+	src/core_pcv_ac.c \
+	src/core_oil.c \
+	src/core_oil_circuit.c \
+	src/core_bearing.c \
+	src/core_cooling.c \
+	src/core_block_head.c \
+	src/core_smoke_emissions.c \
+	src/core_harness.c \
+	src/core_ecu_foundation.c \
+	src/core_ecu_control.c \
+	src/sil_bus.c \
+	src/sil_registry.c src/sil_faults.c \
+	src/sensor/sensor_core.c \
+	src/sim_orchestrator.c
+
+WASM_SRCS := $(CORE_SRCS) src/wasm_bridge.c
+
+CORE_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+TEST_P_BIN  := $(BUILD_DIR)/test_p_series
+TEST_T_BIN  := $(BUILD_DIR)/test_t_series
+TEST_K_BIN  := $(BUILD_DIR)/test_k_series
+TEST_E_BIN  := $(BUILD_DIR)/test_e_series
+TEST_3A_BIN := $(BUILD_DIR)/test_coupled_3a
+TEST_4A_BIN := $(BUILD_DIR)/test_universal_4a
+TEST_4B_BIN := $(BUILD_DIR)/test_sil_4b
+TEST_5C_BIN := $(BUILD_DIR)/test_phase5c_closed_loop
+TEST_P_OBJ  := $(BUILD_DIR)/test_p_series.o
+TEST_T_OBJ  := $(BUILD_DIR)/test_t_series.o
+TEST_K_OBJ  := $(BUILD_DIR)/test_k_series.o
+TEST_E_OBJ  := $(BUILD_DIR)/test_e_series.o
+TEST_3A_OBJ := $(BUILD_DIR)/test_coupled_3a.o
+TEST_4A_OBJ := $(BUILD_DIR)/test_universal_4a.o
+TEST_4B_OBJ := $(BUILD_DIR)/test_sil_4b.o
+TEST_5C_OBJ := $(BUILD_DIR)/test_phase5c_closed_loop.o
+DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d)
+
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c audit wasm test_wasm clean
+
+all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN)
+
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_P_OBJ): tests/test_p_series.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_T_OBJ): tests/test_t_series.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_K_OBJ): tests/test_k_series.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_E_OBJ): tests/test_e_series.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_3A_OBJ): tests/test_coupled_3a.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_4A_OBJ): tests/test_universal_4a.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_4B_OBJ): tests/test_sil_4b.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_5C_OBJ): tests/test_phase5c_closed_loop.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_P_BIN): $(CORE_OBJS) $(TEST_P_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_T_BIN): $(CORE_OBJS) $(TEST_T_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_K_BIN): $(CORE_OBJS) $(TEST_K_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_E_BIN): $(CORE_OBJS) $(TEST_E_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_3A_BIN): $(CORE_OBJS) $(TEST_3A_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_4A_BIN): $(CORE_OBJS) $(TEST_4A_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_4B_BIN): $(CORE_OBJS) $(TEST_4B_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_5C_BIN): $(CORE_OBJS) $(TEST_5C_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+test_5c: $(TEST_5C_BIN)
+	@if [ -x ./$(TEST_5C_BIN) ]; then \
+		./$(TEST_5C_BIN); \
+	else \
+		cp $(TEST_5C_BIN) /tmp/test_phase5c_closed_loop && chmod +x /tmp/test_phase5c_closed_loop && \
+		/tmp/test_phase5c_closed_loop; \
+	fi
+
+test_3a: $(TEST_3A_BIN)
+	@if [ -x ./$(TEST_3A_BIN) ]; then \
+		./$(TEST_3A_BIN); \
+	else \
+		cp $(TEST_3A_BIN) /tmp/test_coupled_3a && chmod +x /tmp/test_coupled_3a && \
+		/tmp/test_coupled_3a; \
+	fi
+
+test_4a: $(TEST_4A_BIN)
+	@if [ -x ./$(TEST_4A_BIN) ]; then \
+		./$(TEST_4A_BIN); \
+	else \
+		cp $(TEST_4A_BIN) /tmp/test_universal_4a && chmod +x /tmp/test_universal_4a && \
+		/tmp/test_universal_4a; \
+	fi
+
+test_4b: $(TEST_4B_BIN)
+	@if [ -x ./$(TEST_4B_BIN) ]; then \
+		./$(TEST_4B_BIN); \
+	else \
+		cp $(TEST_4B_BIN) /tmp/test_sil_4b && chmod +x /tmp/test_sil_4b && \
+		/tmp/test_sil_4b; \
+	fi
+
+test_ke: $(TEST_K_BIN) $(TEST_E_BIN)
+	@status=0; \
+	echo "=== Running K-Series (Workstream C) ==="; \
+	if [ -x ./$(TEST_K_BIN) ]; then \
+		./$(TEST_K_BIN) --json verification/k_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_K_BIN) /tmp/test_k_series && chmod +x /tmp/test_k_series && \
+		/tmp/test_k_series --json verification/k_results_c99.json || status=$$?; \
+	fi; \
+	echo ""; \
+	echo "=== Running E-Series (Workstream D) ==="; \
+	if [ -x ./$(TEST_E_BIN) ]; then \
+		./$(TEST_E_BIN) --json verification/e_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_E_BIN) /tmp/test_e_series && chmod +x /tmp/test_e_series && \
+		/tmp/test_e_series --json verification/e_results_c99.json || status=$$?; \
+	fi; \
+	exit $$status
+
+test: all
+	@status=0; \
+	echo "=== Running P-Series (Workstream A) ==="; \
+	if [ -x ./$(TEST_P_BIN) ]; then \
+		./$(TEST_P_BIN) --json verification/p_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_P_BIN) /tmp/test_p_series && chmod +x /tmp/test_p_series && \
+		/tmp/test_p_series --json verification/p_results_c99.json || status=$$?; \
+	fi; \
+	echo ""; \
+	echo "=== Running T-Series (Workstream B) ==="; \
+	if [ -x ./$(TEST_T_BIN) ]; then \
+		./$(TEST_T_BIN) --json verification/t_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_T_BIN) /tmp/test_t_series && chmod +x /tmp/test_t_series && \
+		/tmp/test_t_series --json verification/t_results_c99.json || status=$$?; \
+	fi; \
+	echo ""; \
+	echo "=== Running K-Series (Workstream C) ==="; \
+	if [ -x ./$(TEST_K_BIN) ]; then \
+		./$(TEST_K_BIN) --json verification/k_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_K_BIN) /tmp/test_k_series && chmod +x /tmp/test_k_series && \
+		/tmp/test_k_series --json verification/k_results_c99.json || status=$$?; \
+	fi; \
+	echo ""; \
+	echo "=== Running E-Series (Workstream D) ==="; \
+	if [ -x ./$(TEST_E_BIN) ]; then \
+		./$(TEST_E_BIN) --json verification/e_results_c99.json || status=$$?; \
+	else \
+		cp $(TEST_E_BIN) /tmp/test_e_series && chmod +x /tmp/test_e_series && \
+		/tmp/test_e_series --json verification/e_results_c99.json || status=$$?; \
+	fi; \
+	exit $$status
+
+wasm: $(WASM_OUT)
+
+$(WASM_OUT): $(WASM_SRCS) $(wildcard src/*.h src/sensor/*.h)
+	@mkdir -p web
+	$(EMCC) $(WASM_CFLAGS) $(WASM_SRCS) $(WASM_LDFLAGS) -o $@
+
+test_wasm: wasm
+	node tests/test_wasm_determinism.mjs
+
+audit:
+	@echo "=== Zero-malloc audit in src/core_*, src/sim_orchestrator.*, src/wasm_bridge.c, src/sil_*, src/sensor/* ==="
+	@if grep -rnE '\b(malloc|calloc|realloc|free)[[:space:]]*\(' src/core_* src/sim_orchestrator.* src/wasm_bridge.c src/sil_* src/sensor/*; then \
+		echo "AUDIT FAIL: dynamic memory symbol found in core"; exit 1; \
+	fi
+	@echo "Zero-malloc audit PASS (0 occurrences)"
+	@echo "=== Float64 / compiler flag determinism audit ==="
+	@grep -q -- 'CFLAGS.*-fno-fast-math' Makefile
+	@grep -q -- 'CFLAGS.*-ffp-contract=off' Makefile
+	@grep -q -- 'WASM_CFLAGS.*-fno-fast-math' Makefile
+	@grep -q -- 'WASM_CFLAGS.*-ffp-contract=off' Makefile
+	@echo "Determinism flag audit PASS"
+
+clean:
+	rm -rf $(BUILD_DIR)
+
+-include $(DEPS)
