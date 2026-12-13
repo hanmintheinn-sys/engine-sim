@@ -910,3 +910,236 @@ void wasm_clear_dtcs(void)
     sim_cl_clear_dtcs(&g_cl);
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
 }
+
+
+/* ============================================================================
+ * Phase 5C Live 20 kHz 8-Channel Oscilloscope + OBD-II DTC & Freeze-Frame
+ * Zero-Malloc Static Buffers | Strict C99
+ * ============================================================================ */
+#define WASM_SCOPE_CAP 2048u
+#define WASM_SCOPE_CH  8u
+
+static float    g_scope_ring[WASM_SCOPE_CAP * WASM_SCOPE_CH];
+static uint32_t g_scope_write_idx = 0u;
+static double   g_scope_acc_s     = 0.0;
+
+typedef struct {
+    int32_t valid;
+    int32_t trigger_pcode;
+    double  rpm;
+    double  map_pa;
+    double  clt_K;
+    double  vbatt_V;
+    double  lambda;
+    double  throt_deg;
+    double  time_s;
+} WasmObdFreezeFrame;
+
+static int32_t            g_obd_pcode[ECU_DTC_MAX];
+static WasmObdFreezeFrame g_obd_ff;
+
+static int32_t decode_dtc_pcode(int idx)
+{
+    double v_map  = g_cl.ecu_fnd.adc[ECU_ADC_MAP].v_filt_V;
+    double v_tps1 = g_cl.ecu_fnd.adc[ECU_ADC_TPS1].v_filt_V;
+    double v_clt  = g_cl.ecu_fnd.adc[ECU_ADC_CLT].v_filt_V;
+    double v_iat  = g_cl.ecu_fnd.adc[ECU_ADC_IAT].v_filt_V;
+
+    switch (idx) {
+        case DTC_CKP_LOSS:    return 335;  /* P0335 */
+        case DTC_MAP_RANGE:
+            if (v_map < 0.25) return 107;  /* P0107 MAP Low */
+            if (v_map > 4.75) return 108;  /* P0108 MAP High */
+            return 106;                    /* P0106 MAP Range */
+        case DTC_CLT_RANGE:
+            return (v_clt < 0.25) ? 117 : 118; /* P0117 Low / P0118 High-Open */
+        case DTC_IAT_RANGE:
+            return (v_iat < 0.25) ? 112 : 113; /* P0112 Low / P0113 High-Open */
+        case DTC_TPS_CORR:
+            if (v_tps1 < 0.25) return 122; /* P0122 TPS A Low */
+            if (v_tps1 > 4.75) return 123; /* P0123 TPS A High */
+            return 2135;                   /* P2135 TPS A/B Correlation */
+        case DTC_VBATT_LOW:   return 562;  /* P0562 */
+        case DTC_WDT_TIMEOUT: return 606;  /* P0606 */
+        default:              return 0;
+    }
+}
+
+static void obd_ff_reset(void)
+{
+    int i;
+    for (i = 0; i < ECU_DTC_MAX; ++i) {
+        g_obd_pcode[i] = 0;
+    }
+    memset(&g_obd_ff, 0, sizeof(g_obd_ff));
+}
+
+static void obd_ff_update(void)
+{
+    int i;
+    int any_active = 0;
+    int first_confirmed = 0;
+
+    if (!g_cl_initialized) {
+        obd_ff_reset();
+        return;
+    }
+
+    for (i = 1; i < ECU_DTC_MAX; ++i) {
+        EcuDtcStatus st = g_cl.ecu_fnd.diag.status[i];
+        if (st != DTC_ST_INACTIVE) {
+            any_active = 1;
+            if (g_obd_pcode[i] == 0) {
+                g_obd_pcode[i] = decode_dtc_pcode(i);
+            }
+            if (st == DTC_ST_CONFIRMED && first_confirmed == 0) {
+                first_confirmed = g_obd_pcode[i];
+            }
+        } else {
+            g_obd_pcode[i] = 0;
+        }
+    }
+
+    if (!any_active && g_cl.ecu_fnd.diag.active_count == 0 && !g_cl.ecu_fnd.diag.mil_on) {
+        memset(&g_obd_ff, 0, sizeof(g_obd_ff));
+        return;
+    }
+
+    if (!g_obd_ff.valid && g_cl.ecu_fnd.diag.active_count > 0) {
+        SimClTelemetry snap;
+        sim_cl_get_telemetry(&g_cl, &snap);
+        g_obd_ff.valid         = 1;
+        g_obd_ff.trigger_pcode = first_confirmed;
+        g_obd_ff.rpm           = (g_cl.ecu_fnd.diag.ff_rpm > 0.0) ? g_cl.ecu_fnd.diag.ff_rpm : snap.rpm;
+        g_obd_ff.vbatt_V       = (g_cl.ecu_fnd.diag.ff_vbatt_V > 0.0) ? g_cl.ecu_fnd.diag.ff_vbatt_V : snap.v_batt_V;
+        g_obd_ff.map_pa        = snap.map_pa;
+        g_obd_ff.clt_K         = snap.t_coolant_K;
+        g_obd_ff.lambda        = snap.lambda;
+        g_obd_ff.throt_deg     = snap.throt_angle_deg;
+        g_obd_ff.time_s        = snap.time_s;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_scope_reset(void)
+{
+    uint32_t i;
+    for (i = 0u; i < WASM_SCOPE_CAP * WASM_SCOPE_CH; ++i) {
+        g_scope_ring[i] = 0.0f;
+    }
+    g_scope_write_idx = 0u;
+    g_scope_acc_s     = 0.0;
+    obd_ff_reset();
+}
+
+static void record_scope_sample(void)
+{
+    uint32_t slot = (g_scope_write_idx % WASM_SCOPE_CAP) * WASM_SCOPE_CH;
+    double v_bus  = (g_cl_telem.v_batt_V > 1.0) ? g_cl_telem.v_batt_V : 12.0;
+
+    WireFaultType f_ign = g_cl.harness.cfg.act[HPACT_IGN1].fault;
+    WireFaultType f_inj = g_cl.harness.cfg.act[HPACT_INJ1].fault;
+
+    double ign_v = (f_ign == WIRE_FAULT_SHORT_VBATT) ? v_bus
+                 : ((f_ign == WIRE_FAULT_OPEN || f_ign == WIRE_FAULT_SHORT_GND) ? 0.0
+                 : (g_cl.sock_next.dwell_cmd[0] ? v_bus : 0.0));
+    double inj_v = (f_inj == WIRE_FAULT_SHORT_VBATT) ? v_bus
+                 : ((f_inj == WIRE_FAULT_OPEN || f_inj == WIRE_FAULT_SHORT_GND) ? 0.0
+                 : (g_cl.sock_next.inj_cmd[0] ? v_bus : 0.0));
+
+    g_scope_ring[slot + 0u] = (float)g_cl.harness.out.v_sens_ecu_V[HPIN_CKP];
+    g_scope_ring[slot + 1u] = (float)g_cl.harness.out.v_sens_ecu_V[HPIN_CMP];
+    g_scope_ring[slot + 2u] = (float)ign_v;
+    g_scope_ring[slot + 3u] = (float)inj_v;
+    g_scope_ring[slot + 4u] = (float)(g_cl.comb[0].out.p_cyl_pa * 1.0e-5);
+    g_scope_ring[slot + 5u] = (float)g_cl.harness.out.v_sens_ecu_V[HPIN_MAP];
+    g_scope_ring[slot + 6u] = (float)g_cl.harness.out.v_sens_ecu_V[HPIN_TPS1];
+    g_scope_ring[slot + 7u] = (float)g_cl.harness.out.v_sens_ecu_V[HPIN_O2];
+    g_scope_write_idx += 1u;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_step_scope_frame(double frame_dt)
+{
+    int steps = 0;
+    const double dt_tick = 5.0e-5;
+    if (!g_cl_initialized) {
+        return 0;
+    }
+    if (frame_dt < 0.0) frame_dt = 0.0;
+    if (frame_dt > 0.05) frame_dt = 0.05;
+    g_scope_acc_s += frame_dt;
+
+    while (g_scope_acc_s >= dt_tick && steps < 1000) {
+        (void)sim_cl_step_tick(&g_cl);
+        record_scope_sample();
+        obd_ff_update();
+        g_scope_acc_s -= dt_tick;
+        steps++;
+    }
+    sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    refresh_cl_pose_f32();
+    return steps;
+}
+
+EMSCRIPTEN_KEEPALIVE const float *wasm_cl_get_scope_ptr(void)       { return g_scope_ring; }
+EMSCRIPTEN_KEEPALIVE int          wasm_cl_get_scope_cap(void)       { return (int)WASM_SCOPE_CAP; }
+EMSCRIPTEN_KEEPALIVE int          wasm_cl_get_scope_ch(void)        { return (int)WASM_SCOPE_CH; }
+EMSCRIPTEN_KEEPALIVE uint32_t     wasm_cl_get_scope_write_idx(void) { return g_scope_write_idx; }
+
+/* OBD-II DTC Table & Freeze-Frame Getters */
+EMSCRIPTEN_KEEPALIVE int wasm_cl_get_dtc_max(void) { return (int)ECU_DTC_MAX; }
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_dtc_status(int idx)
+{
+    obd_ff_update();
+    if (!g_cl_initialized || idx < 0 || idx >= ECU_DTC_MAX) return 0;
+    return (int)g_cl.ecu_fnd.diag.status[idx];
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_dtc_debounce(int idx)
+{
+    if (!g_cl_initialized || idx < 0 || idx >= ECU_DTC_MAX) return 0;
+    return (int)g_cl.ecu_fnd.diag.debounce[idx];
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_dtc_pcode(int idx)
+{
+    obd_ff_update();
+    if (!g_cl_initialized || idx <= 0 || idx >= ECU_DTC_MAX) return 0;
+    return (g_obd_pcode[idx] > 0) ? (int)g_obd_pcode[idx] : (int)decode_dtc_pcode(idx);
+}
+
+EMSCRIPTEN_KEEPALIVE int    wasm_cl_get_ff_valid(void)     { obd_ff_update(); return (int)g_obd_ff.valid; }
+EMSCRIPTEN_KEEPALIVE int    wasm_cl_get_ff_pcode(void)     { obd_ff_update(); return (int)g_obd_ff.trigger_pcode; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_rpm(void)       { obd_ff_update(); return g_obd_ff.rpm; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_map_pa(void)    { obd_ff_update(); return g_obd_ff.map_pa; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_clt_k(void)     { obd_ff_update(); return g_obd_ff.clt_K; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_vbatt_v(void)   { obd_ff_update(); return g_obd_ff.vbatt_V; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_lambda(void)    { obd_ff_update(); return g_obd_ff.lambda; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_throt_deg(void) { obd_ff_update(); return g_obd_ff.throt_deg; }
+EMSCRIPTEN_KEEPALIVE double wasm_cl_get_ff_time_s(void)    { obd_ff_update(); return g_obd_ff.time_s; }
+
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_extra_telem(int idx)
+{
+    if (!g_cl_initialized) {
+        return 0.0;
+    }
+    switch (idx) {
+        case 0:  return g_cl.pcv_ac.out.tau_ac_crank_Nm;
+        case 1:  return g_cl.pcv_ac.out.p_cc_gauge_pa;
+        case 2:  return g_cl.smoke.out.black_frac;
+        case 3:  return g_cl.smoke.out.blue_frac;
+        case 4:  return g_cl.smoke.out.white_frac;
+        case 5:  return g_cl.smoke.out.dpf_load_frac;
+        case 6:  return g_cl.harness.out.v_gnd_offset_V;
+        case 7:  return g_cl.ecu_ctrl.out.ign_adv_deg;
+        case 8:  return g_cl.ecu_ctrl.out.inj_pw_s * 1.0e3;
+        case 9:  return g_cl.comb[0].out.p_cyl_pa * 1.0e-5;
+        default: return 0.0;
+    }
+}
