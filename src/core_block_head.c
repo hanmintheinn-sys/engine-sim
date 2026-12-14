@@ -150,8 +150,12 @@ void core_bh_step(BlockHeadState *st, const BlockHeadSocketIn *in, double dt_s) 
     st->v_mount_ms += a_m * dt_s;
     st->y_mount_m  += st->v_mount_ms * dt_s;
 
-    /* 4. Block High-Frequency Structural Knock Mode (sub-stepped for stability) */
-    int sub = 8;
+    /* 4. Block High-Frequency Structural Knock Mode (CFL/Euler stability sub-stepped) */
+    double omega_n = sqrt(c->k_struct_Nm / ((c->m_struct_eff_kg > 1.0e-3) ? c->m_struct_eff_kg : 1.0e-3));
+    double dt_stab = 0.5 / ((omega_n > 1.0) ? omega_n : 1.0);
+    int sub = (int)ceil(dt_s / dt_stab);
+    if (sub < 8) sub = 8;
+    if (sub > 8192) sub = 8192;
     double dt_sub = dt_s / (double)sub;
     double a_s = 0.0;
     for (int s = 0; s < sub; s++) {

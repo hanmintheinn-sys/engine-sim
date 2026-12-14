@@ -212,6 +212,7 @@
 
 <script type="module">
 import createEngineModule from './engine_core.mjs';
+import { createNativeWsModule } from './ws_bridge.js';
 
 const CH_META = [
   { name: 'CKP (V)',      min: -12, max: 12,  color: '#facc15' },
@@ -225,6 +226,8 @@ const CH_META = [
 ];
 
 const PCODE_DESC = {
+  16: 'Crankshaft/Camshaft Position Correlation (Bank 1 Sensor A)',
+  87: 'Fuel Rail/System Pressure - Too Low',
   106: 'MAP/BARO Circuit Range/Performance',
   107: 'MAP Sensor Circuit Low Input (Short GND)',
   108: 'MAP Sensor Circuit High Input (Short VBATT)',
@@ -234,16 +237,25 @@ const PCODE_DESC = {
   118: 'ECT/CLT Sensor Circuit High Input (Open)',
   122: 'TPS Sensor A Circuit Low Input (Short GND)',
   123: 'TPS Sensor A Circuit High Input (Short VBATT)',
+  130: 'O2 Sensor Circuit Performance / Short VBATT',
+  134: 'O2 Sensor Circuit No Activity Detected (Open/Low)',
+  201: 'Injector Circuit/Open - Cylinder 1',
+  217: 'Engine Coolant Over Temperature Condition (Thermal Limp)',
+  234: 'Turbocharger Overboost Condition (Boost Limp)',
   335: 'Crankshaft Position Sensor A Circuit / Sync Lost',
+  340: 'Camshaft Position Sensor A Circuit / Signal Loss',
+  351: 'Ignition Coil A Primary/Secondary Circuit',
+  524: 'Engine Oil Pressure Too Low (Lubrication Limp)',
   562: 'System Voltage Low (Charging/Battery)',
   606: 'ECM/PCM Processor Watchdog Timeout',
+  2002: 'Diesel Particulate Filter Efficiency Below Threshold (Clogged)',
   2135: 'TPS Sensor A/B Voltage Correlation (Limp-Home)',
 };
 
 const SENS_PINS   = ['CKP','CMP','MAP','TPS1','TPS2','CLT','IAT','O2','KNOCK','VBATT'];
 const ACT_PINS    = ['INJ1','IGN1','ETC','IACV','WG','SCV','LP_PUMP','STARTER'];
 const WIRE_FAULTS = ['NONE','OPEN','SHORT_GND','SHORT_VBAT','HIGH_RES'];
-const ENG_FAULTS  = [{"id": 0, "name": "CL_FAULT_RING_STUCK_CYL0"}, {"id": 1, "name": "CL_FAULT_VALVE_LEAK_CYL0"}, {"id": 2, "name": "CL_FAULT_ETC_LIMP"}, {"id": 3, "name": "CL_FAULT_VAC_LEAK"}, {"id": 4, "name": "CL_FAULT_WG_STUCK_CLOSED"}, {"id": 5, "name": "CL_FAULT_WG_STUCK_OPEN"}, {"id": 6, "name": "CL_FAULT_O2_OPEN"}, {"id": 7, "name": "CL_FAULT_HEAD_GASKET_BLOWN"}, {"id": 8, "name": "CL_FAULT_COOL_PUMP_BROKEN"}, {"id": 9, "name": "CL_FAULT_COOL_THERMO_CLOSED"}, {"id": 10, "name": "CL_FAULT_OIL_STARVE"}, {"id": 11, "name": "CL_FAULT_FUEL_LP_DEAD"}, {"id": 12, "name": "CL_FAULT_FUEL_FILTER_CLOG"}, {"id": 13, "name": "CL_FAULT_IGN_OPEN_PRI_CYL0"}, {"id": 14, "name": "CL_FAULT_PLUG_FOULED_CYL0"}, {"id": 15, "name": "CL_FAULT_PCV_STUCK_OPEN"}, {"id": 16, "name": "CL_FAULT_AC_SEIZED"}, {"id": 17, "name": "CL_FAULT_TIMING_JUMPED_TEETH"}, {"id": 18, "name": "CL_FAULT_DPF_CLOGGED"}];
+const ENG_FAULTS  = [{"id": 0, "name": "CL_FAULT_RING_STUCK_CYL0"}, {"id": 1, "name": "CL_FAULT_VALVE_LEAK_CYL0"}, {"id": 2, "name": "CL_FAULT_ETC_LIMP"}, {"id": 3, "name": "CL_FAULT_VAC_LEAK"}, {"id": 4, "name": "CL_FAULT_WG_STUCK_CLOSED"}, {"id": 5, "name": "CL_FAULT_WG_STUCK_OPEN"}, {"id": 6, "name": "CL_FAULT_O2_OPEN"}, {"id": 7, "name": "CL_FAULT_HEAD_GASKET_BLOWN"}, {"id": 8, "name": "CL_FAULT_COOL_PUMP_BROKEN"}, {"id": 9, "name": "CL_FAULT_COOL_THERMO_CLOSED"}, {"id": 10, "name": "CL_FAULT_OIL_STARVE"}, {"id": 11, "name": "CL_FAULT_FUEL_LP_DEAD"}, {"id": 12, "name": "CL_FAULT_FUEL_FILTER_CLOG"}, {"id": 13, "name": "CL_FAULT_IGN_OPEN_PRI_CYL0"}, {"id": 14, "name": "CL_FAULT_PLUG_FOULED_CYL0"}, {"id": 15, "name": "CL_FAULT_PCV_STUCK_OPEN"}, {"id": 16, "name": "CL_FAULT_AC_SEIZED"}, {"id": 17, "name": "CL_FAULT_TIMING_JUMPED_TEETH"}, {"id": 18, "name": "CL_FAULT_DPF_CLOGGED"}, {"id": 19, "name": "CL_FAULT_TIMING_SNAPPED"}, {"id": 20, "name": "CL_FAULT_PULLEY_DELAM"}];
 
 let M = null;
 let simRunning = true, scopeHold = false;
@@ -527,11 +539,38 @@ function loop(ts) {
     updateTelemetry();
     if (++obdCounter >= 6) { obdCounter = 0; updateObdScanner(); }
     if (!scopeHold) drawScope();
+  } else if (M && M.isNativeWs) {
+    updateTelemetry();
+    if (++obdCounter >= 10) { obdCounter = 0; updateObdScanner(); }
+    if (!scopeHold) drawScope();
   }
   requestAnimationFrame(loop);
 }
 
-createEngineModule().then((mod) => {
+async function bootBench() {
+  const params = new URLSearchParams(window.location.search);
+  const pref = params.get('backend') || 'auto';
+  let mod = null;
+  if (pref !== 'wasm' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+    try {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      mod = await createNativeWsModule(`${wsProto}//${window.location.host}/ws`, 700);
+      mod._onGeomChanged = () => {
+        updateTelemetry();
+        updateObdScanner();
+        if (!scopeHold) drawScope();
+      };
+    } catch (_err) {
+      mod = null;
+    }
+  }
+  if (!mod) {
+    mod = await createEngineModule();
+  }
+  return mod;
+}
+
+bootBench().then((mod) => {
   M = mod;
   buildChannelLegend();
   const selEF = $('selEngFault');
@@ -545,6 +584,9 @@ createEngineModule().then((mod) => {
   $('selEngType').onchange = initEngine;
   $('btnPause').onclick = () => {
     simRunning = !simRunning;
+    if (typeof M._ws_set_paused === 'function') {
+      M._ws_set_paused(simRunning ? 0 : 1);
+    }
     $('btnPause').textContent = simRunning ? 'Sim: RUN' : 'Sim: PAUSED';
   };
   $('btnHold').onclick = () => {

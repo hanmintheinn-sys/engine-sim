@@ -76,7 +76,7 @@ BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
 SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
 DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d)
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a server test_server audit wasm test_wasm clean
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean
 
 all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN)
 
@@ -151,6 +151,9 @@ server: $(SERVER_BIN)
 
 test_server: server
 	node tests/test_native_ws.mjs /tmp/engine_ws_server
+
+test_ws_b: server wasm
+	node tests/test_ws_wasm_parity.mjs /tmp/engine_ws_server
 
 test_5c: $(TEST_5C_BIN)
 	@if [ -x ./$(TEST_5C_BIN) ]; then \

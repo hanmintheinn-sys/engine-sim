@@ -3,6 +3,7 @@
 #include <string.h>
 
 static double hr_clamp(double x, double lo, double hi) {
+    if (!isfinite(x)) return 0.0;
     if (x < lo) return lo;
     if (x > hi) return hi;
     return x;

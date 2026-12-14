@@ -8,11 +8,12 @@ const SCOPE_CAP = 2048;
 const SCOPE_CH = 8;
 const AUDIO_LEN = 4096;
 
-const OFF_POSE  = 0;        // 16 * 16 * 8 = 2048 B (reserve 4096)
-const OFF_TRACE = 4096;     // 1024 * 16 * 8 = 131072 B
-const OFF_SCOPE = 135168;   // 2048 * 8 * 4 = 65536 B
-const OFF_AUDIO = 200704;   // 4096 * 4 = 16384 B
-const HEAP_BYTES = 262144;  // 256 KB single static linear buffer
+const OFF_POSE     = 0;        // 16 * 8 * 8 = 1024 B (reserve 4096)
+const OFF_TRACE    = 4096;     // 1024 * 16 * 8 = 131072 B
+const OFF_SCOPE    = 135168;   // 2048 * 8 * 4 = 65536 B
+const OFF_AUDIO    = 200704;   // 4096 * 4 = 16384 B
+const OFF_POSE_F32 = 217088;   // 16 * 8 * 4 = 512 B (reserve 1024)
+const HEAP_BYTES   = 262144;   // 256 KB single static linear buffer
 
 export function createNativeWsModule(wsUrl, timeoutMs = 800) {
   return new Promise((resolve, reject) => {
@@ -45,20 +46,33 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     const dtcStatus   = new Int32Array(32);
     const dtcDebounce = new Int32Array(32);
     const dtcPcode    = new Int32Array(32);
+    const silExtSockId = new Int32Array(5);
+    const silExtV      = new Float64Array(5);
+    const silExtAux1   = new Float64Array(5);
     let dtcMax = 8;
 
+    silExtSockId.fill(-1);
     runInP.fill(101325.0);
     runExP.fill(101325.0);
     cylPBar.fill(1.0);
     cylTK.fill(300.0);
 
     let lastGeomSeq = 0;
+    let pendingInitAcks = 0;
     let lastExecSteps = 0;
+    let prevScopeWIdx = 0;
+    let prevAudioWIdx = 0;
     let lastCtrlSig = '';
     let lastLegacySig = '';
 
+    function clearRings() {
+      HEAPF64.fill(0.0, OFF_POSE >>> 3, (OFF_TRACE >>> 3) + TRACE_CAP * TRACE_STRIDE);
+      HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_AUDIO >>> 2) + AUDIO_LEN);
+      HEAPF32.fill(0.0, OFF_POSE_F32 >>> 2, (OFF_POSE_F32 >>> 2) + 256);
+    }
+
     function sendCmd(op, a = 0, b = 0, c = 0, u32a = 0, f64a = 0.0, f64b = 0.0) {
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if (ws.readyState !== WebSocket.OPEN) return false;
       cmdU8[0] = op & 0xFF;
       cmdU8[1] = a & 0xFF;
       cmdU8[2] = b & 0xFF;
@@ -67,6 +81,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       cmdDV.setFloat64(8, Number(f64a) || 0.0, true);
       cmdDV.setFloat64(16, Number(f64b) || 0.0, true);
       ws.send(cmdBuf);
+      return true;
     }
 
     const mod = {
@@ -75,41 +90,91 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       HEAPF32,
       _onGeomChanged: null,
       _ws_get_native_rt: () => f64Blk[23],
+      _ws_get_paused: () => i32Blk[15] | 0,
       _ws_set_paused: (p) => sendCmd(18, p ? 1 : 0),
+      _ws_is_open: () => ws.readyState === WebSocket.OPEN,
       _ws_close: () => { try { ws.close(); } catch (_) {} },
 
       /* Init / Reset / Controls / Stepping */
       _wasm_cl_init: (layout, engType, T_init_K, seed) => {
         lastCtrlSig = '';
-        sendCmd(1, layout, engType, 0, seed >>> 0, T_init_K, 0.0);
+        lastLegacySig = '';
+        lastExecSteps = 0;
+        f64Blk[0] = 0.0;
+        f64Blk[6] = 0.0;
+        hdrU32[19] = 0;
+        if (sendCmd(1, layout, engType, 0, seed >>> 0, T_init_K, 0.0)) {
+          pendingInitAcks++;
+        }
         return 0;
       },
-      _wasm_cl_reset: (seed) => sendCmd(2, 0, 0, 0, seed >>> 0),
-      _wasm_cl_scope_reset: () => sendCmd(3),
+      _wasm_cl_reset: (seed) => {
+        lastCtrlSig = '';
+        lastLegacySig = '';
+        lastExecSteps = 0;
+        f64Blk[0] = 0.0;
+        f64Blk[6] = 0.0;
+        hdrU32[19] = 0;
+        if (sendCmd(2, 0, 0, 0, seed >>> 0)) {
+          pendingInitAcks++;
+        }
+      },
+      _wasm_cl_scope_reset: () => {
+        HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_SCOPE >>> 2) + SCOPE_CAP * SCOPE_CH);
+        hdrU32[13] = 0;
+        prevScopeWIdx = 0;
+        sendCmd(3);
+      },
       _wasm_cl_set_controls: (keyRun, keyCrank, pedal, acCmd, dynoNm, clutchEng) => {
-        const sig = `${keyRun}|${keyCrank}|${pedal.toFixed(4)}|${acCmd}|${dynoNm.toFixed(2)}|${clutchEng}`;
+        const pVal = Number(pedal) || 0.0;
+        const dVal = Number(dynoNm) || 0.0;
+        const sig = `${keyRun ? 1 : 0}|${keyCrank ? 1 : 0}|${pVal.toFixed(4)}|${acCmd ? 1 : 0}|${dVal.toFixed(2)}|${clutchEng ? 1 : 0}`;
         if (sig === lastCtrlSig) return;
-        lastCtrlSig = sig;
         const c = (acCmd ? 1 : 0) | ((clutchEng ? 1 : 0) << 1);
-        sendCmd(4, keyRun ? 1 : 0, keyCrank ? 1 : 0, c, 0, pedal, dynoNm);
+        if (sendCmd(4, keyRun ? 1 : 0, keyCrank ? 1 : 0, c, 0, pVal, dVal)) {
+          lastCtrlSig = sig;
+        }
       },
       _wasm_cl_set_1d_euler: (en) => sendCmd(5, en ? 1 : 0),
       _wasm_cl_get_1d_euler: () => hdrU32[6] | 0,
       _wasm_cl_set_smoke_demo: (id) => sendCmd(6, id | 0),
       _wasm_cl_step_scope_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
+      _wasm_cl_step_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
       _wasm_cl_step_tick: () => { sendCmd(19, 0, 0, 0, 0, 5.0e-5, 0.0); return 0; },
 
       _wasm_sim_init: (layout, fuelMode, seed) => {
+        lastCtrlSig = '';
         lastLegacySig = '';
-        sendCmd(7, layout, fuelMode, 0, seed >>> 0);
+        lastExecSteps = 0;
+        f64Blk[0] = 0.0;
+        f64Blk[6] = 0.0;
+        hdrU32[19] = 0;
+        if (sendCmd(7, layout, fuelMode, 0, seed >>> 0)) {
+          pendingInitAcks++;
+        }
         return 0;
       },
+      _wasm_sim_reset: (seed) => {
+        lastCtrlSig = '';
+        lastLegacySig = '';
+        lastExecSteps = 0;
+        f64Blk[0] = 0.0;
+        f64Blk[6] = 0.0;
+        hdrU32[19] = 0;
+        if (sendCmd(20, 0, 0, 0, seed >>> 0)) {
+          pendingInitAcks++;
+        }
+      },
       _wasm_sim_set_controls: (ecu, starter, pedal, brake, visc, boost) => {
-        const sig = `${ecu}|${starter}|${pedal.toFixed(4)}|${brake.toFixed(2)}|${visc.toFixed(4)}|${boost.toFixed(3)}`;
+        const pVal = Number(pedal) || 0.0;
+        const bVal = Number(brake) || 0.0;
+        const vVal = Number(visc) || 0.0;
+        const boVal = Number(boost) || 0.0;
+        const sig = `${ecu ? 1 : 0}|${starter ? 1 : 0}|${pVal.toFixed(4)}|${bVal.toFixed(2)}|${vVal.toFixed(4)}|${boVal.toFixed(3)}`;
         if (sig === lastLegacySig) return;
-        lastLegacySig = sig;
-        sendCmd(8, ecu ? 1 : 0, starter ? 1 : 0, 0, 0, pedal, brake);
-        sendCmd(9, 0, 0, 0, 0, visc, boost);
+        const aOk = sendCmd(8, ecu ? 1 : 0, starter ? 1 : 0, 0, 0, pVal, bVal);
+        const bOk = sendCmd(9, 0, 0, 0, 0, vVal, boVal);
+        if (aOk && bOk) lastLegacySig = sig;
       },
       _wasm_sim_set_physics_mode: (mode) => sendCmd(10, mode | 0),
       _wasm_sim_step_frame: (_dt, _dtFixed) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
@@ -126,6 +191,18 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
 
       /* Buffer pointers & ring metadata */
       _wasm_get_pose_ptr: () => OFF_POSE,
+      _wasm_get_pose_f32_ptr: () => OFF_POSE_F32,
+      _wasm_pack_pose_f32: () => {
+        const n = Math.min(16, hdrU32[7] | 0);
+        const s = Math.min(16, hdrU32[8] | 0);
+        const total = n * s;
+        const srcBase = OFF_POSE >>> 3;
+        const dstBase = OFF_POSE_F32 >>> 2;
+        for (let i = 0; i < total; i++) HEAPF32[dstBase + i] = Math.fround(HEAPF64[srcBase + i]);
+      },
+      _wasm_get_pose_stride: () => hdrU32[8] | 0,
+      _wasm_get_active_mode: () => hdrU32[4] | 0,
+      _wasm_get_trace_ptr: () => OFF_TRACE + (hdrU32[11] & (TRACE_CAP - 1)) * TRACE_STRIDE * 8,
       _wasm_get_trace_ring_ptr: () => OFF_TRACE,
       _wasm_get_trace_ring_cap: () => TRACE_CAP,
       _wasm_get_trace_latest_idx: () => hdrU32[11] | 0,
@@ -150,9 +227,21 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_get_turbo_rpm: () => f64Blk[2],
       _wasm_get_tps: () => f64Blk[3],
       _wasm_get_inj_pulse_s: () => f64Blk[4],
+      _wasm_get_ign_dwell_s: () => f64Blk[61],
+      _wasm_get_etc_duty: () => f64Blk[62],
+      _wasm_get_wg_duty: () => f64Blk[63],
       _wasm_get_p_inj_pa: () => f64Blk[5],
       _wasm_get_sim_time: () => f64Blk[6],
+      _wasm_get_wall_time: () => f64Blk[60],
       _wasm_get_opacity_pct: () => f64Blk[7],
+      _wasm_get_p_rail_pa: () => f64Blk[52],
+      _wasm_get_p_boost_pa: () => f64Blk[53],
+      _wasm_get_lambda: () => f64Blk[8],
+      _wasm_get_t_coolant_k: () => f64Blk[11],
+      _wasm_get_t_head_k: () => f64Blk[54],
+      _wasm_get_dtc_count: () => (hdrU32[4] === 1 ? i32Blk[1] : 0),
+      _wasm_get_mil: () => (hdrU32[4] === 1 ? i32Blk[2] : 0),
+      _wasm_get_limp_home: () => (hdrU32[4] === 1 ? i32Blk[3] : (((hdrU32[18] & (1 << 15)) !== 0) ? 1 : 0)),
       _wasm_get_geom_bore: () => f64Blk[34],
       _wasm_get_geom_stroke: () => f64Blk[35],
       _wasm_get_geom_conrod: () => f64Blk[36],
@@ -167,11 +256,23 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_get_runner_ex_p: (k) => runExP[k & 15],
 
       /* Phase 5C Getters */
+      _wasm_cl_get_rpm: () => f64Blk[0],
+      _wasm_cl_get_ecu_rpm: () => f64Blk[56],
+      _wasm_cl_get_map_pa: () => f64Blk[1],
+      _wasm_cl_get_p_rail_pa: () => f64Blk[52],
+      _wasm_cl_get_p_boost_pa: () => f64Blk[53],
       _wasm_cl_get_lambda: () => f64Blk[8],
       _wasm_cl_get_p_oil_pa: () => f64Blk[9],
       _wasm_cl_get_stft: () => f64Blk[10],
+      _wasm_cl_get_ltft: () => f64Blk[57],
       _wasm_cl_get_t_coolant_k: () => f64Blk[11],
+      _wasm_cl_get_t_head_k: () => f64Blk[54],
+      _wasm_cl_get_t_block_k: () => f64Blk[58],
+      _wasm_cl_get_t_oil_k: () => f64Blk[59],
+      _wasm_cl_get_throt_deg: () => f64Blk[55],
       _wasm_cl_get_v_batt_v: () => f64Blk[12],
+      _wasm_cl_get_sim_time_s: () => f64Blk[6],
+      _wasm_cl_get_sync_mode: () => hdrU32[19] | 0,
       _wasm_cl_get_exh_temp_k: () => f64Blk[13],
       _wasm_cl_get_exh_mdot_kgs: () => f64Blk[14],
       _wasm_cl_get_crank_torque_nm: () => f64Blk[15],
@@ -202,13 +303,19 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
 
       /* SIL Getters */
       _wasm_sil_get_part_count: () => i32Blk[8],
-      _wasm_sil_get_default_sock_id: (idx) => (idx >= 0 && idx < 6) ? i32Blk[9 + idx] : -1,
+      _wasm_sil_get_default_sock_id: (idx) => {
+        if (idx >= 0 && idx < 6) return i32Blk[9 + idx];
+        if (idx >= 6 && idx < 11) return silExtSockId[idx - 6];
+        return -1;
+      },
       _wasm_sil_get_sensor_v: (sockId) => {
         for (let i = 0; i < 6; i++) if (i32Blk[9 + i] === sockId) return f64Blk[40 + i];
+        for (let i = 0; i < 5; i++) if (silExtSockId[i] === sockId) return silExtV[i];
         return 0.0;
       },
       _wasm_sil_get_sensor_aux1: (sockId) => {
         for (let i = 0; i < 6; i++) if (i32Blk[9 + i] === sockId) return f64Blk[46 + i];
+        for (let i = 0; i < 5; i++) if (silExtSockId[i] === sockId) return silExtAux1[i];
         return 0.0;
       },
     };
@@ -229,12 +336,61 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       }
     };
 
+    ws.onclose = () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Native WebSocket closed before handshake snapshot'));
+      }
+    };
+
     ws.onmessage = (ev) => {
       const ab = ev.data;
       if (!(ab instanceof ArrayBuffer) || ab.byteLength < 1936) return;
 
       const u32 = new Uint32Array(ab, 0, 20);
       if (u32[0] !== SIM5_MAGIC) return;
+
+      const gSeq = u32[3];
+      if (settled && pendingInitAcks > 0) {
+        if (gSeq === lastGeomSeq) return;
+        pendingInitAcks = Math.max(0, pendingInitAcks - 1);
+      }
+
+      const nCyl       = u32[7];
+      const pStride    = u32[8];
+      const traceLat   = u32[11];
+      const audioWIdx  = u32[12];
+      const scopeWIdx  = u32[13];
+      const audioDelta = u32[14];
+      const traceDelta = u32[15];
+      const scopeDelta = u32[16];
+
+      if (nCyl < 1 || nCyl > 16 || pStride < 1 || pStride > 16) return;
+      const poseCount  = nCyl * pStride;
+      const poseBytes  = poseCount * 8;
+      const traceBytes = traceDelta * TRACE_STRIDE * 8;
+      const scopeBytes = scopeDelta * SCOPE_CH * 4;
+      const audioBytes = audioDelta * 4;
+
+      if (poseBytes > (OFF_TRACE - OFF_POSE)) return;
+      if (traceDelta > TRACE_CAP || scopeDelta > SCOPE_CAP || audioDelta > AUDIO_LEN) return;
+      if (1936 + poseBytes + traceBytes + scopeBytes + audioBytes > ab.byteLength) return;
+
+      const geomChanged = settled && (gSeq !== lastGeomSeq);
+      if (geomChanged) {
+        clearRings();
+        lastExecSteps = 0;
+        prevScopeWIdx = 0;
+        prevAudioWIdx = 0;
+      } else {
+        if (scopeWIdx < prevScopeWIdx) {
+          HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_SCOPE >>> 2) + SCOPE_CAP * SCOPE_CH);
+        }
+        if (audioWIdx < prevAudioWIdx) {
+          HEAPF32.fill(0.0, OFF_AUDIO >>> 2, (OFF_AUDIO >>> 2) + AUDIO_LEN);
+        }
+      }
 
       hdrU32.set(u32);
       i32Blk.set(new Int32Array(ab, 80, 48));
@@ -252,55 +408,50 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       cylSpark.set(new Int32Array(ab, off, 16));  off += 64;
       cylInj.set(new Int32Array(ab, off, 16));    off += 64;
 
-      const nCyl       = hdrU32[7];
-      const pStride    = hdrU32[8];
-      const traceLat   = hdrU32[11];
-      const audioWIdx  = hdrU32[12];
-      const scopeWIdx  = hdrU32[13];
-      const audioDelta = hdrU32[14];
-      const traceDelta = hdrU32[15];
-      const scopeDelta = hdrU32[16];
-      lastExecSteps   += hdrU32[17];
+      lastExecSteps += u32[17];
+      prevScopeWIdx  = scopeWIdx;
+      prevAudioWIdx  = audioWIdx;
 
       // 5a. Pose float64 -> HEAPF64[OFF_POSE]
-      const poseCount = nCyl * pStride;
-      if (off + poseCount * 8 <= ab.byteLength) {
+      if (poseBytes > 0) {
         HEAPF64.set(new Float64Array(ab, off, poseCount), OFF_POSE >>> 3);
-        off += poseCount * 8;
+        off += poseBytes;
       }
 
       // 5b. Trace delta -> HEAPF64[OFF_TRACE]
-      if (traceDelta > 0 && off + traceDelta * TRACE_STRIDE * 8 <= ab.byteLength) {
+      if (traceDelta > 0) {
         const src = new Float64Array(ab, off, traceDelta * TRACE_STRIDE);
         const base = OFF_TRACE >>> 3;
         for (let j = 0; j < traceDelta; j++) {
           const slot = (traceLat + 1 + TRACE_CAP - traceDelta + j) & (TRACE_CAP - 1);
           HEAPF64.set(src.subarray(j * TRACE_STRIDE, (j + 1) * TRACE_STRIDE), base + slot * TRACE_STRIDE);
         }
-        off += traceDelta * TRACE_STRIDE * 8;
+        off += traceBytes;
       }
 
       // 5c. Scope delta -> HEAPF32[OFF_SCOPE]
-      if (scopeDelta > 0 && off + scopeDelta * SCOPE_CH * 4 <= ab.byteLength) {
+      if (scopeDelta > 0) {
         const src = new Float32Array(ab, off, scopeDelta * SCOPE_CH);
         const base = OFF_SCOPE >>> 2;
         for (let j = 0; j < scopeDelta; j++) {
           const slot = ((scopeWIdx - scopeDelta + j) >>> 0) % SCOPE_CAP;
           HEAPF32.set(src.subarray(j * SCOPE_CH, (j + 1) * SCOPE_CH), base + slot * SCOPE_CH);
         }
-        off += scopeDelta * SCOPE_CH * 4;
+        off += scopeBytes;
       }
 
       // 5d. Audio delta -> HEAPF32[OFF_AUDIO]
-      if (audioDelta > 0 && off + audioDelta * 4 <= ab.byteLength) {
+      if (audioDelta > 0) {
         const src = new Float32Array(ab, off, audioDelta);
         const base = OFF_AUDIO >>> 2;
         for (let j = 0; j < audioDelta; j++) {
           const slot = ((audioWIdx - audioDelta + j) >>> 0) & (AUDIO_LEN - 1);
           HEAPF32[base + slot] = src[j];
         }
-        off += audioDelta * 4;
+        off += audioBytes;
       }
+
+      const dv = new DataView(ab);
 
       // 5e. OBD-II DTC table (slots 0..7 in i32Blk, slots 8..dtcMax-1 trailing)
       for (let i = 0; i < 8; i++) {
@@ -310,21 +461,35 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       }
       const rxMax = i32Blk[40];
       dtcMax = (rxMax >= 8 && rxMax <= 32) ? rxMax : 8;
+      dtcStatus.fill(0, 8);
+      dtcDebounce.fill(0, 8);
+      dtcPcode.fill(0, 8);
       for (let i = 8; i < dtcMax && off + 12 <= ab.byteLength; i++) {
-        const row = new Int32Array(ab, off, 3);
-        dtcStatus[i]   = row[0];
-        dtcDebounce[i] = row[1];
-        dtcPcode[i]    = row[2];
+        dtcStatus[i]   = dv.getInt32(off + 0, true);
+        dtcDebounce[i] = dv.getInt32(off + 4, true);
+        dtcPcode[i]    = dv.getInt32(off + 8, true);
         off += 12;
       }
 
-      const gSeq = hdrU32[3];
+      // 5f. Extended SIL sensors (indices 6..10, alignment-safe DataView reads)
+      const extSilCnt = i32Blk[46];
+      if (extSilCnt === 5 && off + 80 <= ab.byteLength) {
+        for (let i = 0; i < 5; i++) silExtSockId[i] = i32Blk[41 + i];
+        for (let i = 0; i < 5; i++) silExtV[i]      = dv.getFloat64(off + i * 8, true);
+        for (let i = 0; i < 5; i++) silExtAux1[i]   = dv.getFloat64(off + 40 + i * 8, true);
+        off += 80;
+      } else {
+        silExtSockId.fill(-1);
+        silExtV.fill(0.0);
+        silExtAux1.fill(0.0);
+      }
+
       if (!settled) {
         settled = true;
         lastGeomSeq = gSeq;
         clearTimeout(timer);
         resolve(mod);
-      } else if (gSeq !== lastGeomSeq) {
+      } else if (geomChanged) {
         lastGeomSeq = gSeq;
         if (typeof mod._onGeomChanged === 'function') {
           mod._onGeomChanged();

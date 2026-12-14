@@ -3330,6 +3330,11 @@ function tick(nowMs) {
             const instRt = (executed * stepDt * 1000.0) / cpuMs;
             state.rtFactorSmoothed = 0.85 * state.rtFactorSmoothed + 0.15 * instRt;
         }
+    } else if (state.paused && state.wasm?.isNativeWs && isPhase5C()) {
+        if (++state.obdTickCounter >= 10) {
+            state.obdTickCounter = 0;
+            updateObdScanner();
+        }
     }
 
     update3DSceneFromPose(frameDt || 0.016);
@@ -3352,7 +3357,15 @@ async function boot() {
             state.wasm._onGeomChanged = () => {
                 readGeometryFromWasm();
                 buildWebGLEngineScene();
+                syncPhysicsModeUI();
+                if (state.autoCrank) {
+                    state.autoCrankStartTime = state.wasm._wasm_get_sim_time();
+                }
                 update3DSceneFromPose(0.016);
+                updateTelemetryUI(0);
+                if (isPhase5C()) {
+                    updateObdScanner();
+                }
             };
         } catch (_err) {
             loadedNative = false;

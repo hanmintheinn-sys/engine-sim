@@ -40,12 +40,16 @@ extern int           wasm_get_n_cyl(void);
 extern uint32_t      wasm_get_flags(void);
 extern int           wasm_get_sync_state(void);
 extern double        wasm_get_sim_time(void);
+extern double        wasm_get_wall_time(void);
 extern uint32_t      wasm_get_n_steps(void);
 extern double        wasm_get_rpm(void);
 extern double        wasm_get_map_pa(void);
 extern double        wasm_get_turbo_rpm(void);
 extern double        wasm_get_tps(void);
 extern double        wasm_get_inj_pulse_s(void);
+extern double        wasm_get_ign_dwell_s(void);
+extern double        wasm_get_etc_duty(void);
+extern double        wasm_get_wg_duty(void);
 extern double        wasm_get_p_inj_pa(void);
 extern int           wasm_get_wiebe_terms(void);
 extern double        wasm_get_opacity_pct(void);
@@ -158,7 +162,8 @@ enum {
     CMD_CLEAR_DTCS      = 16,
     CMD_SIL_FAULT       = 17,
     CMD_SET_PAUSED      = 18,
-    CMD_STEP_SINGLE     = 19
+    CMD_STEP_SINGLE     = 19,
+    CMD_SIM_RESET       = 20
 };
 
 /* Static server memory (zero malloc) */
@@ -393,7 +398,7 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     const double *trace_ptr;
     const float  *audio_ptr;
     const float  *scope_ptr;
-    int      sock_ids[6];
+    int      sock_ids[11];
     int      dtc_max;
 
     if (g_ws_fd < 0) {
@@ -462,7 +467,7 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     put_u32(g_ws_tx, &off, (uint32_t)wasm_get_sync_state());
 
     /* 2. Int32 Block (48 x int32 = 192 bytes) */
-    for (i = 0; i < 6; ++i) {
+    for (i = 0; i < 11; ++i) {
         sock_ids[i] = wasm_sil_get_default_sock_id(i);
     }
     put_i32(g_ws_tx, &off, wasm_get_wiebe_terms());
@@ -480,7 +485,9 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, wasm_cl_get_dtc_debounce(i));
     for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, wasm_cl_get_dtc_pcode(i));
     put_i32(g_ws_tx, &off, dtc_max);
-    for (i = 1; i < 8; ++i) put_i32(g_ws_tx, &off, 0);
+    for (i = 6; i < 11; ++i) put_i32(g_ws_tx, &off, sock_ids[i]);
+    put_i32(g_ws_tx, &off, 5);
+    put_i32(g_ws_tx, &off, 0);
 
     /* 3. Scalar Float64 Block (64 x double = 512 bytes) */
     put_f64(g_ws_tx, &off, wasm_get_rpm());
@@ -524,7 +531,10 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     put_f64(g_ws_tx, &off, wasm_cl_get_ltft());
     put_f64(g_ws_tx, &off, wasm_cl_get_t_block_k());
     put_f64(g_ws_tx, &off, wasm_cl_get_t_oil_k());
-    for (i = 0; i < 4; ++i) put_f64(g_ws_tx, &off, 0.0);
+    put_f64(g_ws_tx, &off, wasm_get_wall_time());
+    put_f64(g_ws_tx, &off, wasm_get_ign_dwell_s());
+    put_f64(g_ws_tx, &off, wasm_get_etc_duty());
+    put_f64(g_ws_tx, &off, wasm_get_wg_duty());
 
     /* 4. Per-Cylinder Fixed Block (1152 bytes) */
     for (k = 0; k < MAX_CYL_SLOTS; ++k) put_f64(g_ws_tx, &off, k < n_cyl ? wasm_get_cyl_bank_angle(k) : 0.0);
@@ -593,6 +603,12 @@ static int ws_stream_snapshot(uint32_t executed_steps)
         put_i32(g_ws_tx, &off, wasm_cl_get_dtc_pcode(i));
     }
 
+    /* 5f. Extended SIL sensors (indices 6 .. 10: 5 v + 5 aux1 doubles) */
+    if (off + 80u <= WS_TX_BUF_CAP) {
+        for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_v(sock_ids[i]));
+        for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_aux1(sock_ids[i]));
+    }
+
     if (ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
         ws_close_client();
         return -1;
@@ -625,6 +641,7 @@ static void handle_cmd_24(const uint8_t pkt[24])
             (void)wasm_cl_init((int)a, (int)b, f64a > 200.0 ? f64a : 358.15, u32a);
             wasm_cl_scope_reset();
             sync_delta_cursors();
+            g_last_trace_count = 0u;
             g_geom_seq++;
             (void)ws_stream_snapshot(0u);
             break;
@@ -632,6 +649,7 @@ static void handle_cmd_24(const uint8_t pkt[24])
             wasm_cl_reset(u32a);
             wasm_cl_scope_reset();
             sync_delta_cursors();
+            g_last_trace_count = 0u;
             g_geom_seq++;
             (void)ws_stream_snapshot(0u);
             break;
@@ -644,12 +662,25 @@ static void handle_cmd_24(const uint8_t pkt[24])
             break;
         case CMD_CL_SET_1D_EULER:
             wasm_cl_set_1d_euler((int)a);
+            (void)ws_stream_snapshot(0u);
             break;
         case CMD_CL_SMOKE_DEMO:
             wasm_cl_set_smoke_demo((int)a);
             break;
         case CMD_SIM_INIT:
             (void)wasm_sim_init((int)a, (int)b, u32a);
+            g_legacy_ecu = 0; g_legacy_starter = 0;
+            g_legacy_pedal = 0.0; g_legacy_brake = 0.0;
+            g_legacy_visc = 0.0; g_legacy_boost = 1.6;
+            sync_delta_cursors();
+            g_geom_seq++;
+            (void)ws_stream_snapshot(0u);
+            break;
+        case CMD_SIM_RESET:
+            wasm_sim_reset(u32a);
+            g_legacy_ecu = 0; g_legacy_starter = 0;
+            g_legacy_pedal = 0.0; g_legacy_brake = 0.0;
+            g_legacy_visc = 0.0; g_legacy_boost = 1.6;
             sync_delta_cursors();
             g_geom_seq++;
             (void)ws_stream_snapshot(0u);
@@ -670,6 +701,7 @@ static void handle_cmd_24(const uint8_t pkt[24])
             break;
         case CMD_SIM_PHYS_MODE:
             wasm_sim_set_physics_mode((int)a);
+            (void)ws_stream_snapshot(0u);
             break;
         case CMD_SET_ENG_FAULT:
             wasm_set_engine_fault((int)u32a, f64a);
@@ -688,12 +720,14 @@ static void handle_cmd_24(const uint8_t pkt[24])
             break;
         case CMD_CLEAR_DTCS:
             wasm_clear_dtcs();
+            (void)ws_stream_snapshot(0u);
             break;
         case CMD_SIL_FAULT:
             wasm_sil_set_fault((int)u32a, (int)f64a);
             break;
         case CMD_SET_PAUSED:
             g_paused = (a != 0u) ? 1 : 0;
+            (void)ws_stream_snapshot(0u);
             break;
         case CMD_STEP_SINGLE:
             if (wasm_get_active_mode() == 1) {
