@@ -139,6 +139,7 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     c->kp_idle        = 5.0e-4;
     c->ki_idle        = 1.2e-3;
     c->kd_idle        = 2.0e-5;
+    st->idle_prev_err = 1.0e9;
 
     c->p_boost_max_pa = 2.0e5;   /* 2.0 bar abs */
     c->kp_wg_per_pa   = 1.5e-5;  /* 0.1 bar -> 0.15 duty */
@@ -183,7 +184,9 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
 
     if (pedal < 0.02 && !st->rev_cut_latched) {
         double err_rpm  = idle_tgt - rpm;
-        double d_err    = (err_rpm - st->idle_prev_err) / dt_s;
+        double d_err    = (fabs(st->idle_prev_err) < 1.0e8)
+                          ? ((err_rpm - st->idle_prev_err) / dt_s)
+                          : 0.0;
         st->idle_prev_err = err_rpm;
 
         double i_cand = ecuc_clamp(st->idle_i + c->ki_idle * err_rpm * dt_s, -0.10, 0.45);
@@ -196,7 +199,7 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
         idle_out = ecuc_clamp(c->idle_base_duty + c->kp_idle * err_rpm + st->idle_i + c->kd_idle * d_err,
                               0.02, 0.60);
     } else {
-        st->idle_prev_err = 0.0;
+        st->idle_prev_err = 1.0e9;
     }
 
     double etc_cmd = (pedal < 0.02) ? idle_out : ecuc_clamp(idle_out + pedal * (1.0 - idle_out), 0.0, 1.0);

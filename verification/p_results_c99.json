@@ -1,0 +1,12 @@
+{
+  "suite": "P-Series",
+  "all_pass": true,
+  "P1": {"pass": true, "L1_400": 2.50905895e-03, "L1_1600": 7.65160461e-04, "order_100_800": 0.855327, "pair_orders": [0.9232, 0.8389, 0.8093, 0.9040], "p_star_err": 5.804477e-05, "u_star_err": 1.638740e-05, "shock_err_cells": 0.6720, "contact_err_cells": 1.3040, "asym_ratio": 0.1390},
+  "P1b": {"pass": true, "order_50_200": 1.908991, "L1_200": 6.73355027e-07, "max_dp_rel": 8.731149e-16, "max_du_rel": 3.410605e-15},
+  "P2": {"pass": true, "max_flux_drift": [1.406283e-10, 1.130131e-10, 3.939143e-11], "max_flux_drift_n400": 1.182844e-10, "max_flux_h0_err": [2.306837e-05, 2.306838e-05, 2.306827e-05], "max_flux_h0_err_n400": 1.153911e-05, "flux_drop_ratio": 1.9991, "max_h0_err": [1.203586e-04, 1.203585e-04, 1.203585e-04], "max_h0_err_n400": 5.954274e-05, "h0_drop_ratio": 2.0214, "h0_cfl_spread": 1.156882e-10, "mdot_in": [0.116413, 0.116413, 0.116413], "mdot_cfl_spread": 2.931878e-10, "fanno_err": [0.003053, 0.003053, 0.003053]},
+  "P3a": {"pass": true, "c_meas": 348.2753, "a0": 347.2190, "c_err_rel": 3.042202e-03, "gain": 2.015315, "shape_l1": 0.015869, "dm_rel": 5.702071e-16, "de_rel": 5.785921e-16, "mean_p_err": 3.468429e-07},
+  "P3b": {"pass": true, "f1_peak_n200": 88.00, "f1_peak_n100": 88.00, "f3_peak_n200": 260.00, "ratio_3_1": 2.9545, "amp_ratio": 1.0969, "null_2f1": 0.036654, "null_4f1": 0.053374, "grid_diff_pct": 0.0000},
+  "P4a": {"pass": true, "a1_u_rel": [8.617107e-12, 2.402913e-11, 6.100116e-11, 7.721166e-11], "a2_mass_rel": 1.902038e-16, "a3_energy_rel": 0.000000e+00, "a4_T_rel": 1.400981e-14, "a5_unif_u": 2.930989e-13, "a6_ke_ratio_rel": 1.387578e-10, "a7_cfl_spread": 6.169785e-11},
+  "P4b": {"pass": true, "b1_dm_200": 1.556213e-15, "b2_de_200": 1.263278e-15, "b3_max_u": 22.2767, "b3_ke_frac": 3.920528e-04, "b5_dm_400": 2.939513e-15, "b5_de_400": 2.737102e-15, "b6_repeat_diff": 0.000000e+00, "b7_leaky_dm": 6.210049e-06},
+  "P5": {"pass": true, "mdot0": 0.057155, "m1_err_rel": 0.000000e+00, "m2_choked_diff": 0.000000e+00, "m2b_err_rel": 0.000000e+00, "m2c_p_throat": 187161.30, "m3_mass_err": 1.120393e-15, "m4_energy_err": 8.271965e-15, "m8_choke_crossings": 1}
+}

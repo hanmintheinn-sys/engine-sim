@@ -1,4 +1,5 @@
 import createEngineCore from './engine_core.mjs';
+import { createNativeWsModule } from './ws_bridge.js';
 import * as THREE from './vendor/three.module.min.js';
 
 const DT_LEGACY = 0.00025;
@@ -2564,6 +2565,9 @@ function initEngine(layoutId, fuelMode, triggerAutoCrank = true) {
 
     syncPhysicsModeUI();
     syncControlButtonsUI();
+    if (typeof state.wasm?._ws_set_paused === 'function') {
+        state.wasm._ws_set_paused(state.paused ? 1 : 0);
+    }
     pushControlsToWasm();
     update3DSceneFromPose(0.016);
     updateTelemetryUI(0);
@@ -3159,11 +3163,19 @@ function bindUIEvents() {
 
     ui.btnPause.addEventListener('click', () => {
         state.paused = !state.paused;
+        if (typeof state.wasm?._ws_set_paused === 'function') {
+            state.wasm._ws_set_paused(state.paused ? 1 : 0);
+        }
         syncControlButtonsUI();
     });
 
     ui.btnStep.addEventListener('click', () => {
-        if (!state.paused) state.paused = true;
+        if (!state.paused) {
+            state.paused = true;
+            if (typeof state.wasm?._ws_set_paused === 'function') {
+                state.wasm._ws_set_paused(1);
+            }
+        }
         syncControlButtonsUI();
         pushControlsToWasm();
         if (isPhase5C()) {
@@ -3299,8 +3311,12 @@ function tick(nowMs) {
         const cpuMs = Math.max(0.001, performance.now() - t0);
         pumpAudioSamples();
         const stepDt = p5c ? DT_PHASE5C : DT_LEGACY;
-        const instRt = (executed * stepDt * 1000.0) / cpuMs;
-        state.rtFactorSmoothed = 0.85 * state.rtFactorSmoothed + 0.15 * instRt;
+        if (state.wasm.isNativeWs) {
+            state.rtFactorSmoothed = state.wasm._ws_get_native_rt();
+        } else {
+            const instRt = (executed * stepDt * 1000.0) / cpuMs;
+            state.rtFactorSmoothed = 0.85 * state.rtFactorSmoothed + 0.15 * instRt;
+        }
     }
 
     update3DSceneFromPose(frameDt || 0.016);
@@ -3312,7 +3328,31 @@ async function boot() {
     initRenderer();
     buildOscChannelLegend();
     bindUIEvents();
-    state.wasm = await createEngineCore();
+    const params = new URLSearchParams(window.location.search);
+    const pref = params.get('backend') || 'auto';
+    let loadedNative = false;
+    if (pref !== 'wasm' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+        try {
+            const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            state.wasm = await createNativeWsModule(`${wsProto}//${window.location.host}/ws`, 700);
+            loadedNative = true;
+            state.wasm._onGeomChanged = () => {
+                readGeometryFromWasm();
+                buildWebGLEngineScene();
+                update3DSceneFromPose(0.016);
+            };
+        } catch (_err) {
+            loadedNative = false;
+        }
+    }
+    if (!loadedNative) {
+        state.wasm = await createEngineCore();
+    }
+    if (ui.subMeta) {
+        ui.subMeta.textContent = loadedNative
+            ? 'NATIVE ARM64 C99 0D+1D (Binary WS) · 60 FPS WebGL · Offline'
+            : 'WASM Float64Array · Fixed RK4/50µs · Offline';
+    }
     state.physicsMode = Number(ui.selPhysics.value);
     initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
     requestAnimationFrame(tick);

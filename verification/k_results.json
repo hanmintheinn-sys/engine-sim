@@ -1,0 +1,207 @@
+{
+  "K1": {
+    "test": "K1",
+    "pass": true,
+    "cases": {
+      "e_0": {
+        "e_pin_m": 0.0,
+        "theta_tdc_deg": 0.0,
+        "theta_bdc_deg": 180.0,
+        "V_max_over_V_min": 10.499999999999998,
+        "cr_rel_err": 1.691768418476429e-16,
+        "ds_tdc_abs": 0.0,
+        "ds_bdc_abs": 3.682504361072461e-18,
+        "max_ds_fd4_err": 1.2725608680514513e-12,
+        "max_d2s_fd4_err": 5.039573409744716e-13,
+        "max_dphi_fd4_err": 1.5193402091995267e-13,
+        "max_d2phi_fd4_err": 1.7996715229173788e-13,
+        "max_geom_rel_res": 5.089902125219251e-16,
+        "pass": true
+      },
+      "e_1p5mm": {
+        "e_pin_m": 0.0015,
+        "theta_tdc_deg": 0.4620677466397274,
+        "theta_bdc_deg": 180.85946892483582,
+        "V_max_over_V_min": 10.49999999999997,
+        "cr_rel_err": 2.8760063114099294e-15,
+        "ds_tdc_abs": 5.421010862427522e-20,
+        "ds_bdc_abs": 5.637851296924623e-18,
+        "max_ds_fd4_err": 1.08763127703104e-12,
+        "max_d2s_fd4_err": 5.20901151670059e-13,
+        "max_dphi_fd4_err": 1.6087131626818518e-13,
+        "max_d2phi_fd4_err": 1.7610912728116546e-13,
+        "max_geom_rel_res": 5.089902125219251e-16,
+        "pass": true
+      }
+    }
+  },
+  "K2": {
+    "test": "K2",
+    "pass": true,
+    "k2a_work": {
+      "1cyl_e0": {
+        "integral_J": 2.597574932927671e-14,
+        "abs_integral_J": 2.597574932927671e-14,
+        "peak_tau_Nm": 108.19660517072283,
+        "pass": true
+      },
+      "1cyl_e1p5mm": {
+        "integral_J": -7.229633558480941e-14,
+        "abs_integral_J": 7.229633558480941e-14,
+        "peak_tau_Nm": 108.91920075308556,
+        "pass": true
+      }
+    },
+    "k2b_freespin": {
+      "steps": 6649,
+      "revolutions": 10.000748545016481,
+      "E0_J": 83.46290117206891,
+      "max_rel_energy_err": 5.84862079573322e-11,
+      "omega_min_rad_s": 178.12425709965243,
+      "omega_max_rad_s": 200.00261338144907,
+      "omega_osc_frac": 0.1093917814089832,
+      "neg_ctrl_dropped_inertia_rel_err": 0.260705346920261,
+      "pass": true
+    }
+  },
+  "K3": {
+    "test": "K3",
+    "pass": true,
+    "k3a_identity": {
+      "e_0": {
+        "W_ind_J": 274.66319016419226,
+        "IMEP_bar": 5.498132793341525,
+        "mean_tau_Nm": 21.85700220001023,
+        "tau_from_imep_Nm": 21.857002200010225,
+        "P_ind_W": 6866.579754104807,
+        "rel_tau_err": 1.62543501907999e-16,
+        "rel_pow_err": 2.6490472239231966e-16,
+        "pass": true
+      },
+      "e_1p5mm": {
+        "W_ind_J": 276.22350809438194,
+        "IMEP_bar": 5.529032360258041,
+        "mean_tau_Nm": 21.981168355702525,
+        "tau_from_imep_Nm": 21.981168355702525,
+        "P_ind_W": 6905.587702359549,
+        "rel_tau_err": 0.0,
+        "rel_pow_err": 1.31704170734399e-16,
+        "pass": true
+      }
+    },
+    "k3b_shared_pin_v8": {
+      "F_vec_peak_N": 26008.94940040311,
+      "F_scalar_neg_ctrl_peak_N": 27273.462564410678,
+      "scalar_overstate_pct": 4.8618386869097,
+      "max_angle_overstate_pct": 77.6046213976029,
+      "max_pin_torque_consistency_err": 4.92605956026182e-13,
+      "pass": true
+    }
+  },
+  "K4": {
+    "test": "K4",
+    "pass": true,
+    "layouts_verified": {
+      "1CYL": 1,
+      "I2": 2,
+      "V2": 2,
+      "I3": 3,
+      "I4": 4,
+      "V4": 4,
+      "I5": 5,
+      "I6": 6,
+      "V6": 6,
+      "V8": 8
+    },
+    "I6": {
+      "max_F1_N": 4.723906993886732e-13,
+      "max_F2_N": 8.526512829121202e-14,
+      "max_M1_Nm": 7.160723346098895e-15,
+      "max_M2_Nm": 8.881784197001252e-16,
+      "max_M_exact_Nm": 8.884559321017418e-15,
+      "max_F1_rel_5000rpm": 4.6404907728030765e-15,
+      "pass": true
+    },
+    "I4": {
+      "lambda": 0.17999999999999997,
+      "max_F1_N": 4.556346636343676e-13,
+      "max_M1_Nm": 3.552713678800501e-15,
+      "max_M2_Nm": 4.440892098500626e-16,
+      "F2_analytic_4mrw2lam_N": 70.713,
+      "F2_2nd_harm_model_N": 70.713,
+      "F2_exact_slider_peak_N": 71.88716102342806,
+      "F2_exact_vs_4mrw2lam_rel": 0.0166045992028067,
+      "F2_fourier_component_N": 71.29464231431604,
+      "F2_fourier_rel_err": 0.0,
+      "pass": true
+    },
+    "V8": {
+      "max_F1_N_with_cw": 7.336160194393135e-13,
+      "max_F2_N_with_cw": 1.3917503607614666e-13,
+      "max_M1_Nm_with_cw": 3.8263897345803626e-14,
+      "max_M1_Nm_without_cw": 71.40027671952684,
+      "pass": true
+    },
+    "torsional_phase2": {
+      "omega_gershgorin_max_rad_s": 13228.756555322952,
+      "dt_rk4_limit_s": 0.00021377670593401892
+    }
+  },
+  "K5": {
+    "test": "K5",
+    "pass": true,
+    "endpoints": {
+      "intake": {
+        "open_L": 1.210721873176642e-44,
+        "open_dL": 3.632690048848079e-30,
+        "open_d2L": 7.266429107771631e-16,
+        "close_L": 1.3684555315672042e-44,
+        "close_dL": 3.9417209731424454e-30,
+        "close_d2L": 7.56919698726211e-16,
+        "dLp_at_1e_4": 3.6333518025920133e-10,
+        "dLm_at_neg1e_4": 0.0
+      },
+      "exhaust": {
+        "open_L": 1.15018577951781e-44,
+        "open_dL": 3.451055546405674e-30,
+        "open_d2L": 6.9031076523830495e-16,
+        "close_L": 1.300032754988844e-44,
+        "close_dL": 3.7446349244853226e-30,
+        "close_d2L": 7.190737137899006e-16,
+        "dLp_at_1e_4": 3.451684212462412e-10,
+        "dLm_at_neg1e_4": 0.0
+      }
+    },
+    "min_lift_m": 0.0,
+    "rpm_float_analytic": 5958.633530616609,
+    "rpm_float_numeric": 5958.633530616609,
+    "rel_rpm_err": 0.0,
+    "min_ptv_clearance_m": 0.0013026858190342701,
+    "min_ptv_neg_ctrl_m": -0.00089731418096573
+  },
+  "K6": {
+    "test": "K6",
+    "pass": true,
+    "n_steps": 20000,
+    "rpm_checkpoints": {
+      "0.5": 443.4198100626144,
+      "1.0": 776.678848283014,
+      "2.5": 1566.6922651692373,
+      "3.0": 1769.937649110839,
+      "4.5": 566.2264723994168,
+      "5.0": 490.8391842020469,
+      "7.5": 1.1108479893214893e-20,
+      "10.0": 8.853514917828827e-31
+    },
+    "final_rpm": 8.853514917828827e-31,
+    "final_omega_rad_s": 9.271379141432895e-32,
+    "max_theta_diff_30_60_144_jitter": 0.0,
+    "max_omega_diff_30_60_144_jitter": 0.0,
+    "coastdown_zero_crossings": 0,
+    "nan_count": 0,
+    "petroff_T_Nm": 0.2120318687212577,
+    "petroff_P_W": 42.40637374425154,
+    "petroff_rel_err": 0.0,
+    "pose_buffer_doubles": 32
+  }
+}

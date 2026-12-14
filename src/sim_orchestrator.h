@@ -253,6 +253,15 @@ typedef struct {
     double              ecu_rpm_filt;
     int32_t             ecu_rpm_idx;
     int32_t             ecu_rpm_cnt;
+
+    /* 1D HLLC Euler Runner Port Boundary & Collector Wave Telemetry */
+    double              p_port_in_pa[KIN_MAX_CYL];
+    double              T_port_in_K[KIN_MAX_CYL];
+    double              p_port_ex_pa[KIN_MAX_CYL];
+    double              T_port_ex_K[KIN_MAX_CYL];
+    double              runner_in_dp_pa;
+    double              runner_ex_dp_pa;
+    double              exhaust_collector_wave_pa;
 } SimClSocketBus;
 
 typedef struct {
@@ -320,6 +329,8 @@ typedef struct {
     CombustionState       comb[KIN_MAX_CYL];
     IntakeAirState        intake;
     ExhaustTurboState     exh;
+    Pipe1D                pipe_in[KIN_MAX_CYL];
+    Pipe1D                pipe_ex[KIN_MAX_CYL];
     PistonRingState       piston_ring[KIN_MAX_CYL];
     PcvAcState            pcv_ac;
     OilSystemState        oil_sys;
@@ -373,7 +384,32 @@ typedef struct {
     double                acc_10ms_fuel_kg;
     double                acc_1ms_ecu_rpm_sum;
     int32_t               acc_1ms_ecu_rpm_cnt;
-    int32_t               _pad_acc0;
+    int32_t               enable_1d_euler;
+
+    /* 1D Euler Multi-Rate Accumulators & Acoustic Wave Trackers */
+    double                acc_1ms_runner_in_kg;
+    double                acc_1ms_runner_ex_kg;
+    double                acc_1ms_runner_ex_pos_kg;
+    double                acc_1ms_runner_ex_mT;
+    double                acc_10ms_runner_ex_kg;
+    double                acc_10ms_runner_ex_pos_kg;
+    double                acc_10ms_runner_ex_mT;
+    double                exh_col_dc_pa;
+    double                runner_win_in_min_pa;
+    double                runner_win_in_max_pa;
+    double                runner_win_ex_min_pa;
+    double                runner_win_ex_max_pa;
+    double                runner_prev_in_dp_pa;
+    double                runner_prev_ex_dp_pa;
+    double                p_cyl_win_start[KIN_MAX_CYL];
+    double                T_cyl_win_start[KIN_MAX_CYL];
+    double                V_cyl_win_start[KIN_MAX_CYL];
+    double                p_port_in_1d_pa[KIN_MAX_CYL];
+    double                p_port_ex_1d_pa[KIN_MAX_CYL];
+    double                acc_1d_int_kg[KIN_MAX_CYL];
+    double                acc_1d_exh_kg[KIN_MAX_CYL];
+    int32_t               runner_win_cnt;
+    int32_t               _pad_1d0;
 
     /* Configuration & Host Accumulator */
     EngineLayout          layout;
@@ -394,6 +430,7 @@ CORE_STATIC_ASSERT(CORE_ALIGNOF(SimClosedLoop) == CORE_ALIGNOF(double), "SimClos
 int  sim_cl_init(SimClosedLoop *cl, EngineLayout layout, EcuCtrlEngineType eng_type,
                  double T_init_K, uint64_t seed);
 void sim_cl_reset(SimClosedLoop *cl, uint64_t seed);
+void sim_cl_set_1d_euler(SimClosedLoop *cl, int32_t enable);
 int  sim_cl_step_tick(SimClosedLoop *cl);
 int  sim_cl_step_duration(SimClosedLoop *cl, double duration_s);
 int  sim_cl_step_host_frame(SimClosedLoop *cl, double frame_dt);

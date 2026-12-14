@@ -688,6 +688,12 @@ double wasm_get_runner_in_p(int cyl_idx)
     double r, u, press, T, a;
 
     if (g_active_mode == 1 && g_cl_initialized) {
+        if (g_cl.enable_1d_euler &&
+            cyl_idx >= 0 &&
+            cyl_idx < g_cl.crank_cfg.n_cyl &&
+            cyl_idx < KIN_MAX_CYL) {
+            return g_cl.sock_next.p_port_in_pa[cyl_idx];
+        }
         return g_cl.sock_next.intake_out.p_man_pa;
     }
     if (!g_initialized || cyl_idx < 0 || cyl_idx >= g_sim.crank_cfg.n_cyl) {
@@ -709,6 +715,12 @@ double wasm_get_runner_ex_p(int cyl_idx)
     double r, u, press, T, a;
 
     if (g_active_mode == 1 && g_cl_initialized) {
+        if (g_cl.enable_1d_euler &&
+            cyl_idx >= 0 &&
+            cyl_idx < g_cl.crank_cfg.n_cyl &&
+            cyl_idx < KIN_MAX_CYL) {
+            return g_cl.sock_next.p_port_ex_pa[cyl_idx];
+        }
         return g_cl.sock_next.exh_out.p_exh_man_pa;
     }
     if (!g_initialized || cyl_idx < 0 || cyl_idx >= g_sim.crank_cfg.n_cyl) {
@@ -1569,4 +1581,38 @@ void wasm_cl_set_smoke_demo(int demo_id)
         /* Head Gasket / White Coolant Steam */
         sim_cl_set_engine_fault(&g_cl, CL_FAULT_HEAD_GASKET_BLOWN, 1.0);
     }
+}
+
+
+/* ============================================================================
+ * Phase 5C 0D+1D Euler Toggle & Native Server Introspection Helpers
+ * ============================================================================ */
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_set_1d_euler(int enable)
+{
+    if (!g_cl_initialized) {
+        return;
+    }
+    sim_cl_set_1d_euler(&g_cl, (int32_t)(enable ? 1 : 0));
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_1d_euler(void)
+{
+    if (!g_cl_initialized) {
+        return 0;
+    }
+    return (int)g_cl.enable_1d_euler;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_pose_stride(void)
+{
+    return (int)POSE_STRIDE;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_active_mode(void)
+{
+    return g_active_mode;
 }

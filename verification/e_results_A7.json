@@ -1,0 +1,197 @@
+{
+  "revision": "A.7",
+  "elapsed_s": 10.719285152001248,
+  "overall_pass": true,
+  "tests": {
+    "E1": {
+      "test": "E1",
+      "pass": true,
+      "patterns": {
+        "60-2": {
+          "cranking_200_1200_100rev": {
+            "tooth_count": 5800,
+            "expected_teeth": 5800,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 0.0061449362369639365,
+            "pass": true
+          },
+          "steady_6000rpm_100rev": {
+            "tooth_count": 5800,
+            "expected_teeth": 5800,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 1.8884522217491755e-10,
+            "pass": true
+          }
+        },
+        "36-2": {
+          "cranking_200_1200_100rev": {
+            "tooth_count": 3400,
+            "expected_teeth": 3400,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 0.0015687897025866235,
+            "pass": true
+          },
+          "steady_6000rpm_100rev": {
+            "tooth_count": 3400,
+            "expected_teeth": 3400,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 1.55534495527028e-10,
+            "pass": true
+          }
+        },
+        "36-1": {
+          "cranking_200_1200_100rev": {
+            "tooth_count": 3500,
+            "expected_teeth": 3500,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 0.0015687897025866235,
+            "pass": true
+          },
+          "steady_6000rpm_100rev": {
+            "tooth_count": 3500,
+            "expected_teeth": 3500,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 1.55534495527028e-10,
+            "pass": true
+          }
+        },
+        "36-2+1": {
+          "cranking_200_1200_100rev": {
+            "tooth_count": 3500,
+            "expected_teeth": 3500,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 0.009182675694546456,
+            "pass": true
+          },
+          "steady_6000rpm_100rev": {
+            "tooth_count": 3500,
+            "expected_teeth": 3500,
+            "rev_lock_crank": 1.0,
+            "rev_lock_full_720": 1.0,
+            "false_gaps": 0,
+            "max_rpm_rel_err_pct": 2.554485816485088e-10,
+            "pass": true
+          }
+        }
+      },
+      "fault_check": {
+        "zero_rpm_safe": true,
+        "sync_loss_flagged": true,
+        "sync_loss_count": 2,
+        "recovered_full_720": true
+      }
+    },
+    "E2": {
+      "test": "E2",
+      "pass": true,
+      "ve_16x16": {
+        "max_bilinear_err": 0.0,
+        "clamp_lo_err": 0.0,
+        "clamp_hi_err": 0.0,
+        "speed_density_err": 0.0
+      },
+      "aquino_compensated": {
+        "mass_conservation_rel_err": 1.9289880348871864e-15,
+        "max_afr_excursion_pct": 0.09984213199680791,
+        "lambda_peak_lean": 1.000998421319968,
+        "lambda_peak_rich": 0.9991415902988029
+      },
+      "aquino_uncomp_neg_ctrl": {
+        "mass_conservation_rel_err": 3.3454494855379036e-14,
+        "max_afr_excursion_pct": 34.21195250387377,
+        "lambda_peak_lean": 1.3421195250387377,
+        "lambda_peak_rich": 0.7495152967271735
+      },
+      "crdi_diesel": {
+        "smoke_clamped_mg": 38.103448275862064,
+        "smoke_limit_expected_mg": 38.103448275862064,
+        "t_inj_smoke_ms": 1.8120400571668986,
+        "redline_mf_mg": 0.0,
+        "normal_t_inj_ms": 1.173815254830908,
+        "max_coil_dwell_s": 0.0,
+        "smoke_ok": true,
+        "redline_ok": true,
+        "norm_ok": true
+      }
+    },
+    "E3": {
+      "test": "E3",
+      "pass": true,
+      "step_response_1_tau_val": 0.6321205588285558,
+      "step_response_expected": 0.6321205588285577,
+      "lag_100step_err": 1.887379141862766e-15,
+      "lag_1step_err": 0.0,
+      "oor_faults_ok": true,
+      "knock_outside_max": 0.0,
+      "knock_inside_min": 2.5,
+      "all_9_channels_ok": true,
+      "prng_noise_diff": 0.0
+    },
+    "E4": {
+      "test": "E4",
+      "pass": true,
+      "e4a_etc": {
+        "overshoot_up_pct": 0.5854234148592636,
+        "overshoot_dn_pct": 1.5262886525852846,
+        "t_settle_up_s": 0.095,
+        "t_settle_dn_s": 0.082,
+        "ss_err_up": 6.527566893677061e-07,
+        "ss_err_dn": 7.816920103431713e-07,
+        "max_int_seen": 0.3,
+        "saturated_without_windup": true,
+        "limp_spring_err": 1.3105900643448076e-05,
+        "pass": true
+      },
+      "e4b_idle_10Nm": {
+        "mean_before_rpm": 854.8997605373468,
+        "mean_loaded_rpm": 849.2777884064741,
+        "loaded_err_rpm": 0.7222115935259126,
+        "min_droop_rpm": 738.6425145234034,
+        "steady_ripple_rpm": 58.0576343964691,
+        "pass": true
+      },
+      "e4c_boost_2bar": {
+        "ecu_final_bar": 1.9972694672538007,
+        "ecu_peak_bar": 2.0287034752415005,
+        "overshoot_pct": 2.9088903209019934,
+        "ss_rel_err": 0.0013652663730997301,
+        "passive_uncontrolled_bar": 3.084929423972134,
+        "pass": true
+      }
+    },
+    "E5": {
+      "test": "E5",
+      "pass": true,
+      "safe_boot_off_ok": true,
+      "max_diff_repeat": 0.0,
+      "max_diff_telem": 0.0,
+      "max_diff_30hz_vs_60hz": 0.0,
+      "sha256_run1": "922e830892024cf1be1afe81428612bc7652d5beefe59b5cfb793ac2e3901218",
+      "sha256_run2": "922e830892024cf1be1afe81428612bc7652d5beefe59b5cfb793ac2e3901218",
+      "sha256_30hz": "922e830892024cf1be1afe81428612bc7652d5beefe59b5cfb793ac2e3901218",
+      "hashes_equal": true,
+      "nan_count": 0,
+      "final_rpm": 4112.424979158529,
+      "final_p_man_bar": 1.4890470663943012,
+      "final_turbo_rpm": 109275.4064227093,
+      "steps_total": 20000,
+      "elapsed_s": 2.6982283319994167,
+      "us_per_step_python": 134.91141659997083,
+      "sim_sec_per_cpu_sec_python": 1.853067785517968
+    }
+  }
+}

@@ -61,6 +61,7 @@ TEST_3A_BIN := $(BUILD_DIR)/test_coupled_3a
 TEST_4A_BIN := $(BUILD_DIR)/test_universal_4a
 TEST_4B_BIN := $(BUILD_DIR)/test_sil_4b
 TEST_5C_BIN := $(BUILD_DIR)/test_phase5c_closed_loop
+SERVER_BIN  := $(BUILD_DIR)/engine_ws_server
 TEST_P_OBJ  := $(BUILD_DIR)/test_p_series.o
 TEST_T_OBJ  := $(BUILD_DIR)/test_t_series.o
 TEST_K_OBJ  := $(BUILD_DIR)/test_k_series.o
@@ -69,9 +70,11 @@ TEST_3A_OBJ := $(BUILD_DIR)/test_coupled_3a.o
 TEST_4A_OBJ := $(BUILD_DIR)/test_universal_4a.o
 TEST_4B_OBJ := $(BUILD_DIR)/test_sil_4b.o
 TEST_5C_OBJ := $(BUILD_DIR)/test_phase5c_closed_loop.o
+BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
+SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
 DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d)
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c audit wasm test_wasm clean
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c server test_server audit wasm test_wasm clean
 
 all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN)
 
@@ -129,6 +132,17 @@ $(TEST_4B_BIN): $(CORE_OBJS) $(TEST_4B_OBJ)
 
 $(TEST_5C_BIN): $(CORE_OBJS) $(TEST_5C_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+
+$(SERVER_BIN): $(CORE_OBJS) $(BRIDGE_OBJ) $(SERVER_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+server: $(SERVER_BIN)
+	@cp $(SERVER_BIN) /tmp/engine_ws_server && chmod +x /tmp/engine_ws_server
+	@echo "Native ARM64 Server ready: /tmp/engine_ws_server (or ./$(SERVER_BIN))"
+
+test_server: server
+	node tests/test_native_ws.mjs /tmp/engine_ws_server
 
 test_5c: $(TEST_5C_BIN)
 	@if [ -x ./$(TEST_5C_BIN) ]; then \
@@ -227,7 +241,7 @@ test_wasm: wasm
 
 audit:
 	@echo "=== Zero-malloc audit in src/core_*, src/sim_orchestrator.*, src/wasm_bridge.c, src/sil_*, src/sensor/* ==="
-	@if grep -rnE '\b(malloc|calloc|realloc|free)[[:space:]]*\(' src/core_* src/sim_orchestrator.* src/wasm_bridge.c src/sil_* src/sensor/*; then \
+	@if grep -rnE '\b(malloc|calloc|realloc|free)[[:space:]]*\(' src/core_* src/sim_orchestrator.* src/wasm_bridge.c src/native_ws_server.c src/sil_* src/sensor/*; then \
 		echo "AUDIT FAIL: dynamic memory symbol found in core"; exit 1; \
 	fi
 	@echo "Zero-malloc audit PASS (0 occurrences)"

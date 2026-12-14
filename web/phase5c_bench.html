@@ -346,7 +346,7 @@ function updateObdScanner() {
 
 function initEngine() {
   const engType = parseInt($('selEngType').value, 10);
-  M._wasm_cl_init(0, engType, 358.15, 99);
+  M._wasm_cl_init(4, engType, 358.15, 99);
   M._wasm_cl_scope_reset();
   keyRun = 1; keyCrank = 0; acCmd = 0; gndCorr = 0; autoCrankTimer = 0;
   activeEngFaults.clear();
