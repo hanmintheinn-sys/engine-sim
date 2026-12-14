@@ -42,6 +42,10 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     const cylTK    = new Float64Array(16);
     const cylSpark = new Int32Array(16);
     const cylInj   = new Int32Array(16);
+    const dtcStatus   = new Int32Array(32);
+    const dtcDebounce = new Int32Array(32);
+    const dtcPcode    = new Int32Array(32);
+    let dtcMax = 8;
 
     runInP.fill(101325.0);
     runExP.fill(101325.0);
@@ -182,10 +186,10 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_cl_get_limp_home: () => i32Blk[3],
       _wasm_cl_get_ac_engaged: () => i32Blk[4],
       _wasm_cl_get_knock_flag: () => i32Blk[5],
-      _wasm_cl_get_dtc_max: () => 8,
-      _wasm_cl_get_dtc_status: (i) => (i >= 0 && i < 8) ? i32Blk[16 + i] : 0,
-      _wasm_cl_get_dtc_debounce: (i) => (i >= 0 && i < 8) ? i32Blk[24 + i] : 0,
-      _wasm_cl_get_dtc_pcode: (i) => (i >= 0 && i < 8) ? i32Blk[32 + i] : 0,
+      _wasm_cl_get_dtc_max: () => dtcMax,
+      _wasm_cl_get_dtc_status: (i) => (i >= 0 && i < dtcMax) ? dtcStatus[i] : 0,
+      _wasm_cl_get_dtc_debounce: (i) => (i >= 0 && i < dtcMax) ? dtcDebounce[i] : 0,
+      _wasm_cl_get_dtc_pcode: (i) => (i >= 0 && i < dtcMax) ? dtcPcode[i] : 0,
       _wasm_cl_get_ff_valid: () => i32Blk[6],
       _wasm_cl_get_ff_pcode: () => i32Blk[7],
       _wasm_cl_get_ff_rpm: () => f64Blk[16],
@@ -295,6 +299,23 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
           const slot = ((audioWIdx - audioDelta + j) >>> 0) & (AUDIO_LEN - 1);
           HEAPF32[base + slot] = src[j];
         }
+        off += audioDelta * 4;
+      }
+
+      // 5e. OBD-II DTC table (slots 0..7 in i32Blk, slots 8..dtcMax-1 trailing)
+      for (let i = 0; i < 8; i++) {
+        dtcStatus[i]   = i32Blk[16 + i];
+        dtcDebounce[i] = i32Blk[24 + i];
+        dtcPcode[i]    = i32Blk[32 + i];
+      }
+      const rxMax = i32Blk[40];
+      dtcMax = (rxMax >= 8 && rxMax <= 32) ? rxMax : 8;
+      for (let i = 8; i < dtcMax && off + 12 <= ab.byteLength; i++) {
+        const row = new Int32Array(ab, off, 3);
+        dtcStatus[i]   = row[0];
+        dtcDebounce[i] = row[1];
+        dtcPcode[i]    = row[2];
+        off += 12;
       }
 
       const gSeq = hdrU32[3];

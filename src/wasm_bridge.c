@@ -26,6 +26,7 @@ static double         g_audio_dc_prev_y  = 0.0;
 static int            g_initialized      = 0;
 static int            g_cl_initialized   = 0;
 static int            g_active_mode      = 0; /* 0 = legacy SimState, 1 = Phase 5C SimClosedLoop */
+static int            g_sil_rail_fault   = SOCK_FAULT_NONE;
 static double         g_cl_spark_vis_s[KIN_MAX_CYL];
 static double         g_cl_inj_vis_s[KIN_MAX_CYL];
 static double         g_cl_knock_vis_s   = 0.0;
@@ -65,6 +66,7 @@ static void reset_bridge_buffers(void)
     g_audio_dc_prev_y  = 0.0;
     g_cl_trace_count   = 0u;
     g_cl_knock_vis_s   = 0.0;
+    g_sil_rail_fault   = SOCK_FAULT_NONE;
     for (k = 0; k < KIN_MAX_CYL; ++k) {
         g_cl_spark_vis_s[k] = 0.0;
         g_cl_inj_vis_s[k]   = 0.0;
@@ -749,10 +751,22 @@ double wasm_sil_get_sensor_v(int sock_id)
         case 2: return g_cl.harness.out.v_sens_ecu_V[HPIN_MAP];
         case 3: return g_cl.harness.out.v_sens_ecu_V[HPIN_CLT];
         case 4: {
-            double denom = (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 2.0e8 : 1.0e6;
+            double denom;
+            if (g_sil_rail_fault == SOCK_FAULT_OPEN || g_sil_rail_fault == SOCK_FAULT_SHORT_GND) {
+                return 0.0;
+            }
+            if (g_sil_rail_fault == SOCK_FAULT_SHORT_VBATT) {
+                return 5.0;
+            }
+            denom = (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 2.0e8 : 1.0e6;
             return 0.5 + 4.0 * core_clamp(g_cl_telem.p_rail_pa / denom, 0.0, 1.0);
         }
-        case 5: return g_cl.harness.out.v_sens_ecu_V[HPIN_O2];
+        case 5:  return g_cl.harness.out.v_sens_ecu_V[HPIN_O2];
+        case 6:  return g_cl.harness.out.v_sens_ecu_V[HPIN_TPS1];
+        case 7:  return g_cl.harness.out.v_sens_ecu_V[HPIN_TPS2];
+        case 8:  return g_cl.harness.out.v_sens_ecu_V[HPIN_IAT];
+        case 9:  return g_cl.harness.out.v_sens_ecu_V[HPIN_KNOCK];
+        case 10: return g_cl.harness.out.v_sens_ecu_V[HPIN_VBATT];
         default: return 0.0;
         }
     }
@@ -786,11 +800,22 @@ void wasm_sil_set_fault(int sock_id, int fault_flags)
         else if (fault_flags == SOCK_FAULT_SHORT_GND) wf = WIRE_FAULT_SHORT_GND;
         else if (fault_flags == SOCK_FAULT_SHORT_VBATT) wf = WIRE_FAULT_SHORT_VBATT;
         switch (sock_id) {
-        case 0: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CKP, wf); break;
-        case 1: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CMP, wf); break;
-        case 2: sim_cl_set_harness_sens_fault(&g_cl, HPIN_MAP, wf); break;
-        case 3: sim_cl_set_harness_sens_fault(&g_cl, HPIN_CLT, wf); break;
-        case 5: sim_cl_set_harness_sens_fault(&g_cl, HPIN_O2, wf);  break;
+        case 0:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CKP, wf);   break;
+        case 1:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CMP, wf);   break;
+        case 2:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_MAP, wf);   break;
+        case 3:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CLT, wf);   break;
+        case 4:
+            g_sil_rail_fault = fault_flags;
+            sim_cl_set_engine_fault(&g_cl, CL_FAULT_FUEL_LP_DEAD,
+                                    (fault_flags == SOCK_FAULT_OPEN ||
+                                     fault_flags == SOCK_FAULT_SHORT_GND) ? 1.0 : 0.0);
+            break;
+        case 5:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_O2, wf);    break;
+        case 6:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_TPS1, wf);  break;
+        case 7:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_TPS2, wf);  break;
+        case 8:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_IAT, wf);   break;
+        case 9:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_KNOCK, wf); break;
+        case 10: sim_cl_set_harness_sens_fault(&g_cl, HPIN_VBATT, wf); break;
         default: break;
         }
         return;
@@ -822,7 +847,7 @@ EMSCRIPTEN_KEEPALIVE
 int wasm_sil_get_default_sock_id(int sensor_idx)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
-        return (sensor_idx >= 0 && sensor_idx <= 5) ? sensor_idx : -1;
+        return (sensor_idx >= 0 && sensor_idx <= 10) ? sensor_idx : -1;
     }
     if (!g_initialized) {
         return -1;
@@ -1197,6 +1222,8 @@ void wasm_swap_harness_sens_pins(int pin_a, int pin_b)
     sim_cl_swap_harness_sens_pins(&g_cl, (HarnessSensPin)pin_a, (HarnessSensPin)pin_b);
 }
 
+static void obd_ff_reset(void);
+
 EMSCRIPTEN_KEEPALIVE
 void wasm_clear_dtcs(void)
 {
@@ -1204,6 +1231,7 @@ void wasm_clear_dtcs(void)
         return;
     }
     sim_cl_clear_dtcs(&g_cl);
+    obd_ff_reset();
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
 }
 
@@ -1240,24 +1268,36 @@ static int32_t decode_dtc_pcode(int idx)
     double v_tps1 = g_cl.ecu_fnd.adc[ECU_ADC_TPS1].v_filt_V;
     double v_clt  = g_cl.ecu_fnd.adc[ECU_ADC_CLT].v_filt_V;
     double v_iat  = g_cl.ecu_fnd.adc[ECU_ADC_IAT].v_filt_V;
+    double v_o2   = g_cl.harness.out.v_sens_ecu_V[HPIN_O2];
 
     switch (idx) {
-        case DTC_CKP_LOSS:    return 335;  /* P0335 */
+        case DTC_CKP_LOSS:       return 335;  /* P0335 */
         case DTC_MAP_RANGE:
-            if (v_map < 0.25) return 107;  /* P0107 MAP Low */
-            if (v_map > 4.75) return 108;  /* P0108 MAP High */
-            return 106;                    /* P0106 MAP Range */
+            if (v_map < 0.25)    return 107;  /* P0107 MAP Low */
+            if (v_map > 4.75)    return 108;  /* P0108 MAP High */
+            return 106;                       /* P0106 MAP Range */
         case DTC_CLT_RANGE:
-            return (v_clt < 0.25) ? 117 : 118; /* P0117 Low / P0118 High-Open */
+            return (v_clt < 0.25) ? 117 : 118;/* P0117 Low / P0118 High-Open */
         case DTC_IAT_RANGE:
-            return (v_iat < 0.25) ? 112 : 113; /* P0112 Low / P0113 High-Open */
+            return (v_iat < 0.25) ? 112 : 113;/* P0112 Low / P0113 High-Open */
         case DTC_TPS_CORR:
-            if (v_tps1 < 0.25) return 122; /* P0122 TPS A Low */
-            if (v_tps1 > 4.75) return 123; /* P0123 TPS A High */
-            return 2135;                   /* P2135 TPS A/B Correlation */
-        case DTC_VBATT_LOW:   return 562;  /* P0562 */
-        case DTC_WDT_TIMEOUT: return 606;  /* P0606 */
-        default:              return 0;
+            if (v_tps1 < 0.25)   return 122;  /* P0122 TPS A Low */
+            if (v_tps1 > 4.75)   return 123;  /* P0123 TPS A High */
+            return 2135;                      /* P2135 TPS A/B Correlation */
+        case DTC_VBATT_LOW:      return 562;  /* P0562 */
+        case DTC_WDT_TIMEOUT:    return 606;  /* P0606 */
+        case DTC_CMP_LOSS:       return 340;  /* P0340 */
+        case DTC_CAM_CRANK_CORR: return 16;   /* P0016 */
+        case DTC_O2_FAULT:
+            return (v_o2 < 0.25) ? 134 : 130; /* P0134 No Activity / P0130 Range */
+        case DTC_RAIL_PRESS_LOW: return 87;   /* P0087 */
+        case DTC_OIL_PRESS_LOW:  return 524;  /* P0524 */
+        case DTC_CLT_OVERTEMP:   return 217;  /* P0217 */
+        case DTC_OVERBOOST:      return 234;  /* P0234 */
+        case DTC_IGN_PRIMARY:    return 351;  /* P0351 */
+        case DTC_INJ_CIRCUIT:    return 201;  /* P0201 */
+        case DTC_DPF_CLOGGED:    return 2002; /* P2002 */
+        default:                 return 0;
     }
 }
 

@@ -9,7 +9,7 @@
  * ============================================================================ */
 
 #define ECU_ADC_CHANNELS 6
-#define ECU_DTC_MAX      8
+#define ECU_DTC_MAX      18
 
 typedef enum {
     ECU_ADC_MAP   = 0,
@@ -31,15 +31,37 @@ typedef EcuSyncState EcuSyncMode;
 #endif
 
 typedef enum {
-    DTC_NONE          = 0,
-    DTC_CKP_LOSS      = 1, /* P0335 Crankshaft position sync lost           */
-    DTC_MAP_RANGE     = 2, /* P0106 MAP sensor out of range                 */
-    DTC_CLT_RANGE     = 3, /* P0118 Coolant temp open / short               */
-    DTC_IAT_RANGE     = 4, /* P0113 Intake air temp open / short            */
-    DTC_TPS_CORR      = 5, /* P2135 TPS1/TPS2 correlation fault -> Limp     */
-    DTC_VBATT_LOW     = 6, /* P0562 System voltage low                      */
-    DTC_WDT_TIMEOUT   = 7  /* P0606 CPU watchdog reset                      */
+    DTC_NONE           = 0,
+    DTC_CKP_LOSS       = 1,  /* P0335 Crankshaft position sync lost           */
+    DTC_MAP_RANGE      = 2,  /* P0106/107/108 MAP sensor out of range         */
+    DTC_CLT_RANGE      = 3,  /* P0117/118 Coolant temp open / short           */
+    DTC_IAT_RANGE      = 4,  /* P0112/113 Intake air temp open / short        */
+    DTC_TPS_CORR       = 5,  /* P2135/122/123 TPS1/TPS2 correlation -> Limp   */
+    DTC_VBATT_LOW      = 6,  /* P0562 System voltage low                      */
+    DTC_WDT_TIMEOUT    = 7,  /* P0606 CPU watchdog reset                      */
+    DTC_CMP_LOSS       = 8,  /* P0340 CMP sensor wire fault / signal loss     */
+    DTC_CAM_CRANK_CORR = 9,  /* P0016 Cam/Crank correlation phase error       */
+    DTC_O2_FAULT       = 10, /* P0130/P0134 O2 sensor open / out of range     */
+    DTC_RAIL_PRESS_LOW = 11, /* P0087 Fuel rail pressure below target         */
+    DTC_OIL_PRESS_LOW  = 12, /* P0524 Oil pressure below threshold -> Limp    */
+    DTC_CLT_OVERTEMP   = 13, /* P0217 Coolant over-temperature -> Limp        */
+    DTC_OVERBOOST      = 14, /* P0234 Sustained turbo overboost -> Limp       */
+    DTC_IGN_PRIMARY    = 15, /* P0351 Ignition coil primary open / short      */
+    DTC_INJ_CIRCUIT    = 16, /* P0201 Injector circuit open / short           */
+    DTC_DPF_CLOGGED    = 17  /* P2002 Diesel DPF blockage                     */
 } EcuDtcCode;
+
+/* Optional extended runtime diagnostic enables on EcuSocketIn (0 = disabled) */
+enum {
+    ECU_DIAG_EN_O2       = (1u << 0),
+    ECU_DIAG_EN_RAIL     = (1u << 1),
+    ECU_DIAG_EN_OIL      = (1u << 2),
+    ECU_DIAG_EN_OVERHEAT = (1u << 3),
+    ECU_DIAG_EN_BOOST    = (1u << 4),
+    ECU_DIAG_EN_IGN      = (1u << 5),
+    ECU_DIAG_EN_INJ      = (1u << 6),
+    ECU_DIAG_EN_DPF      = (1u << 7)
+};
 
 typedef enum {
     DTC_ST_INACTIVE  = 0,
@@ -57,6 +79,8 @@ typedef struct {
     double  wdt_timeout_s;     /* s, CPU watchdog timeout (e.g. 0.050 s)    */
     int32_t dtc_confirm_cnt;   /* consecutive fault ticks to confirm DTC    */
     int32_t _pad0;
+    double  cmp_ref_rise_deg;  /* deg crank [0, 720), expected CMP rise (<0 disables) */
+    double  cmp_corr_tol_deg;  /* deg crank, max phase error before P0016   */
 } EcuCfg;
 
 typedef struct {
@@ -91,9 +115,13 @@ typedef struct {
     int32_t      active_count;
     int32_t      mil_on;           /* 1 = Check Engine Light ON             */
     int32_t      limp_home;        /* 1 = Critical fault limp-home active   */
+    int32_t      prev_cmp_level;
+    int32_t      cmp_phase_fault;
     int32_t      _pad0;
     double       ff_rpm;           /* Freeze-frame RPM on first confirmed   */
     double       ff_vbatt_V;       /* Freeze-frame V_batt on first confirmed*/
+    double       cmp_silent_deg;   /* Crank degrees since last CMP transition */
+    double       run_time_s;       /* Post-start steady run timer [s]       */
 } EcuDiagState;
 
 typedef struct {
@@ -114,7 +142,17 @@ typedef struct {
     int32_t  cmp_dig;                      /* 0/1 digital CMP Hall/VR       */
     uint16_t adc_raw[ECU_ADC_CHANNELS];    /* 12-bit ADC inputs             */
     int32_t  kick_wdt;                     /* 1 = normal software WDT kick  */
-    int32_t  _pad0;
+    uint32_t diag_en_mask;                 /* Bitmask of ECU_DIAG_EN_*      */
+    int32_t  is_diesel;                    /* 1 = CI diesel, 0 = SI gasoline*/
+    int32_t  ign_pri_fault;                /* 1 = Ignition primary fault    */
+    int32_t  inj_ckt_fault;                /* 1 = Injector circuit fault    */
+    int32_t  dpf_clogged_flag;             /* 1 = DPF soot blockage active  */
+    double   v_o2_V;                       /* V, O2 sensor ECU input        */
+    double   p_oil_pa;                     /* Pa, Oil gallery pressure      */
+    double   p_rail_pa;                    /* Pa, Fuel rail pressure        */
+    double   p_rail_tgt_pa;                /* Pa, Fuel rail pressure target */
+    double   p_boost_pa;                   /* Pa, Manifold boost abs press  */
+    double   T_clt_K;                      /* K, Coolant temp (when ADC ok) */
 } EcuSocketIn;
 
 /* Decoupled Socket Link — Outputs to Actuators / Telemetry / OBD */

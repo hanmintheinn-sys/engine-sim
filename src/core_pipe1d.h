@@ -7,8 +7,9 @@
  * Storage, Indexing, and Constants (§1.3, §4.10)
  * ============================================================================ */
 
-#define PIPE_MAX_CELLS  4096
-#define PIPE_MAX_PIPES  16
+#define PIPE_MAX_CELLS         4096
+#define PIPE_MIN_RUNNER_CELLS  4
+#define PIPE_MAX_PIPES         16
 #define GHOST           2
 #define STRIDE_U        3       /* rho, rho*u, rho*E */
 
@@ -138,9 +139,16 @@ CORE_STATIC_ASSERT(CORE_ALIGNOF(Junction) == CORE_ALIGNOF(double), "Junction ali
  * Public API
  * ============================================================================ */
 
-/* Initialize pipe geometry, defaults, and uniform initial state. Returns 0 on ok, -1 on invalid config. */
+/* Initialize pipe geometry, defaults, and uniform initial state (enforces n_cells >= 8 per §4.9).
+ * Returns 0 on ok, -1 on invalid config. */
 int core_pipe1d_init(Pipe1D *p, double L, double D, int n_cells,
                      double p_init, double T_init, double u_init);
+
+/* Initialize compact cylinder runner pipe geometry (allows n_cells >= PIPE_MIN_RUNNER_CELLS for
+ * the GHOST=2 MUSCL stencil) and uniform initial gas state. Returns 0 on ok, -1 on invalid config. */
+int core_pipe1d_init_runner(Pipe1D *p, double L, double D, int n_cells,
+                            double p_init, double T_init, double u_init,
+                            double gamma, double R_gas);
 
 /* Compute primitive state (rho, u, p, T, a) for array cell g. */
 void core_pipe1d_cell_prim(const Pipe1D *p, const double *U, int g,

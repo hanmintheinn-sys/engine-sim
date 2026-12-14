@@ -106,17 +106,21 @@ static inline void ensure_pipe_caches(Pipe1D *p);
  * Public Geometry, Initialization & Diagnostics
  * ============================================================================ */
 
-int core_pipe1d_init(Pipe1D *p, double L, double D, int n_cells,
-                     double p_init, double T_init, double u_init)
+static int pipe1d_init_common(Pipe1D *p, double L, double D, int n_cells,
+                              int min_cells, double p_init, double T_init,
+                              double u_init, double gamma, double R_gas)
 {
     if (!p) {
         return -1;
     }
     memset(p, 0, sizeof(*p));
 
-    /* §4.9 constructor rejection rules */
-    if (L <= 0.0 || D <= 0.0 || n_cells < 8 || n_cells > PIPE_MAX_CELLS ||
-        p_init <= CORE_P_MIN || T_init < CORE_T_MIN) {
+    /* Constructor validation: general solver enforces min_cells >= 8 (§4.9),
+     * compact runner pipes enforce min_cells >= PIPE_MIN_RUNNER_CELLS (2*GHOST). */
+    if (!(L > 0.0) || !(D > 0.0) ||
+        n_cells < min_cells || n_cells > PIPE_MAX_CELLS ||
+        !(p_init > CORE_P_MIN) || !(T_init >= CORE_T_MIN) ||
+        !isfinite(u_init) || !(gamma > 1.0) || !(R_gas > 0.0)) {
         p->flags |= SIM_ERR_CONFIG;
         return -1;
     }
@@ -128,8 +132,8 @@ int core_pipe1d_init(Pipe1D *p, double L, double D, int n_cells,
     p->roughness = 1.5e-6; /* [ASSUMED: §4.7 drawn steel tube, 0.5-3 um] */
     p->n_cells = n_cells;
 
-    p->gamma = CORE_GAMMA_AIR;
-    p->R_gas = CORE_R_AIR;
+    p->gamma = gamma;
+    p->R_gas = R_gas;
     p->T_wall = 450.0; /* [ASSUMED: §4.8 warmed head/port default] */
     p->forced_f = -1.0;
     p->k_gas = 0.0262; /* [VERIFIED: §4.8 air thermal conductivity at 300 K] */
@@ -164,6 +168,21 @@ int core_pipe1d_init(Pipe1D *p, double L, double D, int n_cells,
     return 0;
 }
 
+int core_pipe1d_init(Pipe1D *p, double L, double D, int n_cells,
+                     double p_init, double T_init, double u_init)
+{
+    return pipe1d_init_common(p, L, D, n_cells, 8, p_init, T_init, u_init,
+                              CORE_GAMMA_AIR, CORE_R_AIR);
+}
+
+int core_pipe1d_init_runner(Pipe1D *p, double L, double D, int n_cells,
+                            double p_init, double T_init, double u_init,
+                            double gamma, double R_gas)
+{
+    return pipe1d_init_common(p, L, D, n_cells, PIPE_MIN_RUNNER_CELLS,
+                              p_init, T_init, u_init, gamma, R_gas);
+}
+
 void core_pipe1d_cell_prim(const Pipe1D *p, const double *U, int g,
                            double *rho, double *u, double *press,
                            double *T, double *a)
@@ -174,6 +193,10 @@ void core_pipe1d_cell_prim(const Pipe1D *p, const double *U, int g,
 
 void core_pipe1d_set_cell_prim(Pipe1D *p, int i, double rho, double u, double press)
 {
+    if (!p || i < 0 || i >= p->n_cells ||
+        p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS) {
+        return;
+    }
     int g = CELL(i);
     prim_to_cons(p->gamma, rho, u, press,
                  &RHO(p->U, g), &RHOU(p->U, g), &RHOE(p->U, g));
@@ -863,6 +886,10 @@ static int apply_guards_g1_g5(Pipe1D *p, double *U)
 
 double core_pipe1d_dt(const Pipe1D *p, double cfl)
 {
+    if (!p || p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS ||
+        !(p->dx > 0.0) || !(p->gamma > 1.0) || !(p->R_gas > 0.0)) {
+        return 0.0;
+    }
     const double gamma = p->gamma;
     const double R     = p->R_gas;
     const double cv    = R / (gamma - 1.0);
@@ -1311,6 +1338,10 @@ int core_pipe1d_step(Pipe1D *p, double dt, double t_cur)
         }
         return -1;
     }
+    if (p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS || !(p->dx > 0.0)) {
+        p->flags |= SIM_ERR_CONFIG;
+        return -1;
+    }
 
     ensure_pipe_caches(p);
 
@@ -1418,7 +1449,7 @@ int core_pipe1d_step(Pipe1D *p, double dt, double t_cur)
 
 void core_pipe1d_refresh_ghosts(Pipe1D *p, double t_cur)
 {
-    if (!p) {
+    if (!p || p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS) {
         return;
     }
     fill_ghosts(p, p->U, t_cur);
@@ -1426,7 +1457,8 @@ void core_pipe1d_refresh_ghosts(Pipe1D *p, double t_cur)
 
 void core_pipe1d_face_flux(const Pipe1D *p, int face_idx, double F_out[3])
 {
-    if (!p || !F_out || face_idx < 0 || face_idx > p->n_cells) {
+    if (!p || !F_out || p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS ||
+        face_idx < 0 || face_idx > p->n_cells) {
         return;
     }
     int face_g = GLO(p) - 1 + face_idx;

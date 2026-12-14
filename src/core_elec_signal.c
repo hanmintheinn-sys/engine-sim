@@ -176,16 +176,24 @@ void core_es_inj_step(InjDriverState *st, double v_bus_V, int inj_cmd, double dt
     if (!st || dt_s <= 0.0) return;
     const InjDriverCfg *c = &st->cfg;
 
-    /* 1. Recharge Boost Capacitor from V_bus (if boosted driver) */
-    if (c->type != INJ_DRV_SATURATED && v_bus_V > 6.0 && st->v_boost_V < c->v_boost_target_V) {
-        double E_now = 0.5 * c->C_boost_F * st->v_boost_V * st->v_boost_V;
-        double E_max = 0.5 * c->C_boost_F * c->v_boost_target_V * c->v_boost_target_V;
-        double E_new = E_now + c->P_boost_max_W * dt_s;
-        if (E_new > E_max) E_new = E_max;
-        st->v_boost_V = sqrt((2.0 * E_new) / c->C_boost_F);
-    } else if (c->type == INJ_DRV_SATURATED) {
+    /* 1. Recharge Boost Capacitor from V_bus (derated under wire brownout/high-R) */
+    double v_scale = (v_bus_V >= 10.5) ? 1.0 : es_clamp((v_bus_V - 4.0) / 6.5, 0.0, 1.0);
+    double v_tgt_boost = c->v_boost_target_V * v_scale;
+    if (c->type != INJ_DRV_SATURATED) {
+        if (v_bus_V > 4.0 && st->v_boost_V < v_tgt_boost) {
+            double E_now = 0.5 * c->C_boost_F * st->v_boost_V * st->v_boost_V;
+            double E_max = 0.5 * c->C_boost_F * v_tgt_boost * v_tgt_boost;
+            double P_eff = c->P_boost_max_W * v_scale * v_scale;
+            double E_new = E_now + P_eff * dt_s;
+            if (E_new > E_max) E_new = E_max;
+            st->v_boost_V = sqrt((2.0 * E_new) / c->C_boost_F);
+        } else if (v_bus_V < 10.5 && st->v_boost_V > v_tgt_boost) {
+            st->v_boost_V += es_clamp(dt_s / 0.005, 0.0, 1.0) * (v_tgt_boost - st->v_boost_V);
+        }
+    } else {
         st->v_boost_V = v_bus_V;
     }
+    int eff_cmd = (inj_cmd && v_bus_V >= 4.0) ? 1 : 0;
 
     if (c->fault_open_inj) {
         st->i_inj_A       = 0.0;
@@ -199,12 +207,12 @@ void core_es_inj_step(InjDriverState *st, double v_bus_V, int inj_cmd, double dt
     if (c->type == INJ_DRV_PIEZO) {
         double tau = c->R_piezo_drv_Ohm * c->C_piezo_inj_F;
         double dec = exp(-dt_s / (tau > 1e-8 ? tau : 1e-8));
-        double v_tgt = inj_cmd ? st->v_boost_V : 0.0;
+        double v_tgt = eff_cmd ? st->v_boost_V : 0.0;
         double v_old = st->v_piezo_V;
         st->v_piezo_V = v_tgt + (v_old - v_tgt) * dec;
         st->i_inj_A   = c->C_piezo_inj_F * (st->v_piezo_V - v_old) / dt_s;
-        if (inj_cmd && st->i_inj_A > 0.0) {
-            st->v_boost_V = es_clamp(st->v_boost_V - (st->i_inj_A * dt_s) / c->C_boost_F, v_bus_V, c->v_boost_target_V);
+        if (eff_cmd && st->i_inj_A > 0.0) {
+            st->v_boost_V = es_clamp(st->v_boost_V - (st->i_inj_A * dt_s) / c->C_boost_F, v_bus_V, v_tgt_boost);
         }
         st->needle_open = es_clamp(st->v_piezo_V / (c->v_piezo_open_V > 1.0 ? c->v_piezo_open_V : 100.0), 0.0, 1.0);
         return;
@@ -215,11 +223,11 @@ void core_es_inj_step(InjDriverState *st, double v_bus_V, int inj_cmd, double dt
     double R = (c->R_inj_Ohm > 0.05) ? c->R_inj_Ohm : 0.05;
     double dec = exp(-(R * dt_s) / L);
 
-    if (inj_cmd) {
+    if (eff_cmd) {
         if (c->type == INJ_DRV_PEAK_HOLD && !st->in_hold_phase) {
             double i_ss = st->v_boost_V / R;
             st->i_inj_A = i_ss + (st->i_inj_A - i_ss) * dec;
-            st->v_boost_V = es_clamp(st->v_boost_V - (st->i_inj_A * dt_s) / c->C_boost_F, v_bus_V, c->v_boost_target_V);
+            st->v_boost_V = es_clamp(st->v_boost_V - (st->i_inj_A * dt_s) / c->C_boost_F, v_bus_V, v_tgt_boost);
             if (st->i_inj_A >= c->I_peak_A) {
                 st->i_inj_A       = c->I_peak_A;
                 st->in_hold_phase = 1;

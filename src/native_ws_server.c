@@ -394,10 +394,15 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     const float  *audio_ptr;
     const float  *scope_ptr;
     int      sock_ids[6];
+    int      dtc_max;
 
     if (g_ws_fd < 0) {
         return 0;
     }
+
+    dtc_max = wasm_cl_get_dtc_max();
+    if (dtc_max < 8) dtc_max = 8;
+    if (dtc_max > 32) dtc_max = 32;
 
     n_cyl   = wasm_get_n_cyl();
     if (n_cyl < 1) n_cyl = 1;
@@ -474,7 +479,8 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, wasm_cl_get_dtc_status(i));
     for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, wasm_cl_get_dtc_debounce(i));
     for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, wasm_cl_get_dtc_pcode(i));
-    for (i = 0; i < 8; ++i) put_i32(g_ws_tx, &off, 0);
+    put_i32(g_ws_tx, &off, dtc_max);
+    for (i = 1; i < 8; ++i) put_i32(g_ws_tx, &off, 0);
 
     /* 3. Scalar Float64 Block (64 x double = 512 bytes) */
     put_f64(g_ws_tx, &off, wasm_get_rpm());
@@ -578,6 +584,13 @@ static int ws_stream_snapshot(uint32_t executed_steps)
                 off += sizeof(float);
             }
         }
+    }
+
+    /* 5e. Extended OBD-II DTC table (slots 8 .. dtc_max - 1) */
+    for (i = 8; i < dtc_max && off + 12u <= WS_TX_BUF_CAP; ++i) {
+        put_i32(g_ws_tx, &off, wasm_cl_get_dtc_status(i));
+        put_i32(g_ws_tx, &off, wasm_cl_get_dtc_debounce(i));
+        put_i32(g_ws_tx, &off, wasm_cl_get_dtc_pcode(i));
     }
 
     if (ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {

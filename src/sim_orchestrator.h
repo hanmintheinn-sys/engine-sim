@@ -162,7 +162,9 @@ typedef enum {
     CL_FAULT_PCV_STUCK_OPEN      = 15,
     CL_FAULT_AC_SEIZED           = 16,
     CL_FAULT_TIMING_JUMPED_TEETH = 17,
-    CL_FAULT_DPF_CLOGGED         = 18
+    CL_FAULT_DPF_CLOGGED         = 18,
+    CL_FAULT_TIMING_SNAPPED      = 19,
+    CL_FAULT_PULLEY_DELAM        = 20
 } SimClEngineFaultId;
 
 /* Double-buffered Socket Snapshot (read from sock_cur, write to sock_next) */
@@ -382,6 +384,9 @@ typedef struct {
     double                acc_10ms_exh_kg;
     double                acc_10ms_exh_enthalpy;
     double                acc_10ms_fuel_kg;
+    double                acc_10ms_gasket_heat_J;
+    double                ign_pri_hold_s;
+    double                inj_ckt_hold_s;
     double                acc_1ms_ecu_rpm_sum;
     int32_t               acc_1ms_ecu_rpm_cnt;
     int32_t               enable_1d_euler;

@@ -52,37 +52,11 @@ static double cyl0d_theta_from_crank(double theta_master, double fire_offset)
     return (th_cyc < CORE_TWO_PI) ? th_cyc : (th_cyc - CORE_FOUR_PI);
 }
 
-static void set_pipe_uniform_gas(Pipe1D *p, double p_init, double T_init,
-                                 double gamma, double R_gas)
-{
-    double rho = p_init / (R_gas * T_init);
-    double rhoE = p_init / (gamma - 1.0);
-    size_t n_bytes = (size_t)(p->n_cells + 2 * GHOST) * STRIDE_U * sizeof(double);
-    int g;
-
-    p->gamma = gamma;
-    p->R_gas = R_gas;
-    for (g = 0; g < p->n_cells + 2 * GHOST; ++g) {
-        RHO(p->U, g)  = rho;
-        RHOU(p->U, g) = 0.0;
-        RHOE(p->U, g) = rhoE;
-    }
-    memcpy(p->U0, p->U, n_bytes);
-    memcpy(p->U1, p->U, n_bytes);
-    core_pipe1d_compute_totals(p);
-}
-
 static void init_runner_pipe(Pipe1D *p, double L, double D, int n_cells,
                              double p_init, double T_init,
                              double gamma, double R_gas)
 {
-    /* Initialize Pipe1D defaults via the >=8-cell constructor, then apply the
-     * real-time runner discretization (MUSCL with GHOST=2 requires >= 4 cells). */
-    core_pipe1d_init(p, L, D, (n_cells >= 8) ? n_cells : 8, p_init, T_init, 0.0);
-    p->n_cells = n_cells;
-    p->dx      = L / (double)n_cells;
-    memset(p->U, 0, sizeof(p->U));
-    set_pipe_uniform_gas(p, p_init, T_init, gamma, R_gas);
+    core_pipe1d_init_runner(p, L, D, n_cells, p_init, T_init, 0.0, gamma, R_gas);
 }
 
 static void sync_cyl_multi_wiebe_mode(SimState *sim, int is_coupled)
@@ -748,7 +722,7 @@ static uint32_t step_coupled_0d_1d_substeps(SimState *sim,
     double mdot_thr_int = 0.0;
     double dt_rem = dt_fixed;
     double t_sub = sim->t_sim;
-    const int max_substeps = 32;
+    const int max_substeps = 64;
     double (*now_ns)(void) = prof ? prof->now_ns : NULL;
     double t_prof0 = 0.0, t_prof1 = 0.0;
 
@@ -883,11 +857,14 @@ static uint32_t step_coupled_0d_1d_substeps(SimState *sim,
         }
         dt_sub = core_min(dt_sub, core_junction_dt_limit(&sim->plenums[0], sim->pipes));
         dt_sub = core_min(dt_sub, core_junction_dt_limit(&sim->plenums[1], sim->pipes));
-        if (dt_sub <= 1.0e-12) {
+        if (!isfinite(dt_sub) || dt_sub <= 1.0e-12) {
             dt_sub = dt_rem;
-        }
-        if (sub == max_substeps - 1 && dt_rem > dt_sub) {
-            dt_sub = dt_rem;
+        } else if (sub == max_substeps - 1 && dt_rem > dt_sub) {
+            double dt_ceil = dt_sub * (0.95 / 0.80);
+            if (dt_rem > dt_ceil) {
+                step_flags |= SIM_WARN_CFL_SAT;
+            }
+            dt_sub = core_min(dt_rem, dt_ceil);
         }
         if (now_ns && prof->detailed) {
             t_s1 = now_ns();
@@ -1588,10 +1565,17 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
     }
 
     tau_pr_Nm = (omega_cur > 5.0) ? (cur->pr_P_fric_sum_W / omega_cur) : 0.0;
-    tau_acc_tot = tau_pr_Nm + cur->brg_tau_total_Nm + cur->oil_tau_drag_Nm +
-                  cur->cool_tau_drag_Nm + cur->fuel_out.tau_drive_drag_Nm +
-                  cur->tau_alt_drag_Nm + cur->pcv_out.tau_ac_crank_Nm +
-                  fabs(cur->tau_timing_crank_Nm);
+    {
+        double tau_pulley_damp = (omega_cur > 1.0)
+            ? ((cl->pulley.P_elastomer_W +
+                cl->pulley.cfg.c_crank_snout_Nms_rad * cl->pulley.omega_snout_rads * cl->pulley.omega_snout_rads) /
+               omega_cur)
+            : 0.0;
+        tau_acc_tot = tau_pr_Nm + cur->brg_tau_total_Nm + cur->oil_tau_drag_Nm +
+                      cur->cool_tau_drag_Nm + cur->fuel_out.tau_drive_drag_Nm +
+                      cur->tau_alt_drag_Nm + cur->pcv_out.tau_ac_crank_Nm +
+                      fabs(cur->tau_timing_crank_Nm) + tau_pulley_damp;
+    }
 
     {
         CrankLoadParams ld;
@@ -1660,16 +1644,18 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
 
     /* 2. Trigger Wheel (60-2 CKP + CMP) -> VR Coil -> Fast Harness -> Schmitt */
     {
-        double th_ckp = fmod(cur->theta_crank + cl->tw_ckp.tdc_offset_deg * deg2rad, CORE_TWO_PI);
+        double th_ckp_front = cur->theta_crank + cl->pulley.theta_snout_rad;
+        double om_ckp_front = cur->omega_crank + cl->pulley.omega_snout_rads;
+        double th_ckp = fmod(th_ckp_front + cl->tw_ckp.tdc_offset_deg * deg2rad, CORE_TWO_PI);
         double slot_f, frac, dphi_dth;
 
         if (th_ckp < 0.0) th_ckp += CORE_TWO_PI;
         slot_f = (th_ckp / CORE_TWO_PI) * (double)cl->tw_ckp.n_teeth;
         frac   = slot_f - floor(slot_f);
 
-        core_tw_eval(&cl->tw_ckp, cur->theta_crank, cur->omega_crank, &nxt->tw_ckp_out);
+        core_tw_eval(&cl->tw_ckp, th_ckp_front, om_ckp_front, &nxt->tw_ckp_out);
         dphi_dth = nxt->tw_ckp_out.in_gap ? 0.0 : sin(CORE_TWO_PI * frac);
-        nxt->v_vr_ckp_V = core_es_vr_step(&cl->vr_ckp, cur->omega_crank, dphi_dth, dt_fast);
+        nxt->v_vr_ckp_V = core_es_vr_step(&cl->vr_ckp, om_ckp_front, dphi_dth, dt_fast);
 
         core_tw_eval(&cl->tw_cmp, cl->timing_drive.theta_cam_rad,
                      cl->timing_drive.omega_cam_rads, &nxt->tw_cmp_out);
@@ -1695,16 +1681,39 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
     }
 
     /* 3. Virtual ECU Foundation (CKP/CMP Sync Capture + ADC + 10ms Diag) */
-    memset(&ecu_in, 0, sizeof(ecu_in));
-    ecu_in.ckp_dig = cur->ckp_dig;
-    ecu_in.cmp_dig = cur->cmp_dig;
-    ecu_in.adc_raw[ECU_ADC_MAP]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_MAP],   5.0);
-    ecu_in.adc_raw[ECU_ADC_TPS1]  = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_TPS1],  5.0);
-    ecu_in.adc_raw[ECU_ADC_TPS2]  = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_TPS2],  5.0);
-    ecu_in.adc_raw[ECU_ADC_CLT]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_CLT],   5.0);
-    ecu_in.adc_raw[ECU_ADC_IAT]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_IAT],   5.0);
-    ecu_in.adc_raw[ECU_ADC_VBATT] = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_VBATT], 5.0);
-    ecu_in.kick_wdt = cl->ecu_kick_wdt;
+    {
+        int is_diesel = (cl->eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
+        if (cl->ign_pri_hold_s > 0.0) {
+            cl->ign_pri_hold_s = core_max(0.0, cl->ign_pri_hold_s - dt_fast);
+        }
+        if (cl->inj_ckt_hold_s > 0.0) {
+            cl->inj_ckt_hold_s = core_max(0.0, cl->inj_ckt_hold_s - dt_fast);
+        }
+
+        memset(&ecu_in, 0, sizeof(ecu_in));
+        ecu_in.ckp_dig = cur->ckp_dig;
+        ecu_in.cmp_dig = cur->cmp_dig;
+        ecu_in.adc_raw[ECU_ADC_MAP]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_MAP],   5.0);
+        ecu_in.adc_raw[ECU_ADC_TPS1]  = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_TPS1],  5.0);
+        ecu_in.adc_raw[ECU_ADC_TPS2]  = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_TPS2],  5.0);
+        ecu_in.adc_raw[ECU_ADC_CLT]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_CLT],   5.0);
+        ecu_in.adc_raw[ECU_ADC_IAT]   = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_IAT],   5.0);
+        ecu_in.adc_raw[ECU_ADC_VBATT] = cl_quantize_12bit(cur->harness_out.v_sens_ecu_V[HPIN_VBATT], 5.0);
+        ecu_in.kick_wdt = cl->ecu_kick_wdt;
+        ecu_in.diag_en_mask = ECU_DIAG_EN_O2 | ECU_DIAG_EN_RAIL | ECU_DIAG_EN_OIL |
+                              ECU_DIAG_EN_OVERHEAT | ECU_DIAG_EN_BOOST | ECU_DIAG_EN_INJ |
+                              (is_diesel ? ECU_DIAG_EN_DPF : ECU_DIAG_EN_IGN);
+        ecu_in.is_diesel        = is_diesel;
+        ecu_in.ign_pri_fault    = (cl->ign_pri_hold_s > 0.0) ? 1 : 0;
+        ecu_in.inj_ckt_fault    = (cl->inj_ckt_hold_s > 0.0) ? 1 : 0;
+        ecu_in.dpf_clogged_flag = cur->smoke_out.dpf_clogged_flag;
+        ecu_in.v_o2_V           = cur->harness_out.v_sens_ecu_V[HPIN_O2];
+        ecu_in.p_oil_pa         = cur->oil_p_gallery_pa;
+        ecu_in.p_rail_pa        = cur->fuel_out.p_rail_pa;
+        ecu_in.p_rail_tgt_pa    = cur->ecu_ctrl_out.p_rail_tgt_pa;
+        ecu_in.p_boost_pa       = cur->exh_out.p_boost_pa;
+        ecu_in.T_clt_K          = cl_decode_ntc_temp(cur->ecu_fnd_out.v_filt_V[ECU_ADC_CLT]);
+    }
 
     if (cl->ctrl_key_run) {
         core_ecu_step(&cl->ecu_fnd, &ecu_in, dt_fast);
@@ -1857,22 +1866,45 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
             deliv_scale = 0.0;
         }
 
+        int ign1_short_vbatt = (cl->harness.cfg.act[HPACT_IGN1].fault == WIRE_FAULT_SHORT_VBATT && v_ign_sup > 4.0) ? 1 : 0;
+        int inj1_short_vbatt = (cl->harness.cfg.act[HPACT_INJ1].fault == WIRE_FAULT_SHORT_VBATT && v_inj_sup > 4.0) ? 1 : 0;
+
         for (k = 0; k < n_cyl; ++k) {
             IgnitionSocketIn ign_in;
             CombSocketIn comb_in;
             double mdot_req_k, mdot_deliv_k;
+            double mdot_gk = 0.0;
             double v_inj_k = (k == 0) ? v_inj_sup : v_inj_nom;
+            int inj_cmd_k  = (k == 0 && inj1_short_vbatt) ? 1 : cur->inj_cmd[k];
 
             ign_in.v_bus_V   = (k == 0) ? v_ign_sup : v_ign_nom;
             ign_in.p_cyl_pa  = cur->comb_out[k].p_cyl_pa;
             ign_in.T_cyl_K   = cur->comb_out[k].T_cyl_K;
-            ign_in.dwell_cmd = cur->dwell_cmd[k];
+            ign_in.dwell_cmd = (k == 0 && ign1_short_vbatt) ? 1 : cur->dwell_cmd[k];
             core_ign_step(&cl->ign_coil[k], &ign_in, dt_fast);
             nxt->ign_out[k] = cl->ign_coil[k].out;
 
-            core_es_inj_step(&cl->inj_drv[k], v_inj_k, cur->inj_cmd[k], dt_fast);
+            core_es_inj_step(&cl->inj_drv[k], v_inj_k, inj_cmd_k, dt_fast);
             nxt->inj_needle_open[k] = cl->inj_drv[k].needle_open;
             nxt->inj_current_A[k]   = cl->inj_drv[k].i_inj_A;
+
+            /* Actuator Electrical Circuit Diagnostics (current-sense feedback) */
+            if (cl->ctrl_key_run && cur->omega_crank > 30.0) {
+                int is_diesel = (cl->eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
+                if (!is_diesel && cur->ecu_ctrl_out.spark_enable && cur->ecu_ctrl_out.dwell_s >= 0.0015) {
+                    if ((cur->dwell_cmd[k] && cur->ign_dwell_time_s[k] >= 0.0012 && nxt->ign_out[k].I_pri_A < 0.30) ||
+                        (k == 0 && cur->ign_seq_state[0] == 0 && nxt->ign_out[0].I_pri_A > 1.5)) {
+                        cl->ign_pri_hold_s = 0.35;
+                    }
+                }
+                if (cur->ecu_ctrl_out.m_fuel_cmd_kg > 0.0 && cur->ecu_ctrl_out.inj_pw_s >= 0.0012) {
+                    double i_min_inj = is_diesel ? 2.0 : 0.40;
+                    if ((cur->inj_cmd[k] && cur->inj_open_time_s[k] >= 0.0010 && nxt->inj_current_A[k] < i_min_inj) ||
+                        (k == 0 && cur->inj_seq_state[0] == 0 && cur->inj_cmd[0] == 0 && nxt->inj_current_A[0] > 0.45)) {
+                        cl->inj_ckt_hold_s = 0.35;
+                    }
+                }
+            }
 
             mdot_req_k   = cl->inj_drv[k].needle_open * mdot_rated;
             mdot_deliv_k = mdot_req_k * deliv_scale;
@@ -1902,7 +1934,16 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
             }
             comb_in.T_wall_K         = cur->bh_out.T_head_K;
             comb_in.mdot_fuel_in_kgs = cur->mdot_fuel_cmd_inst_kgs[k];
-            comb_in.mdot_blowby_kgs  = cur->pr_out[k].mdot_blowby_kgs;
+            if (cur->bh_out.gasket_blown_flag && cur->bh_out.gasket_leak_area_m2 > 0.0) {
+                double A_gk = cur->bh_out.gasket_leak_area_m2 / (double)(n_cyl > 0 ? n_cyl : 1);
+                double p_cool_abs = cur->env_out.p_amb_pa + cur->cool_p_cap_gauge_pa;
+                mdot_gk = core_pipe1d_orifice_mdot(0.65 * A_gk, cur->comb_out[k].p_cyl_pa,
+                                                   core_max(cur->comb_out[k].T_cyl_K, CORE_T_MIN),
+                                                   p_cool_abs, 1.32, CORE_R_AIR);
+                cl->acc_10ms_gasket_heat_J += mdot_gk * 1005.0 *
+                    core_max(cur->comb_out[k].T_cyl_K - cur->cool_T_eng_K, 0.0) * dt_fast;
+            }
+            comb_in.mdot_blowby_kgs  = cur->pr_out[k].mdot_blowby_kgs + mdot_gk;
             comb_in.spark_fired      = cur->ign_out[k].spark_fired;
 
             core_comb_step(&cl->comb[k], &comb_in, dt_fast);
@@ -2026,12 +2067,45 @@ static void cl_init_1d_runners(SimClosedLoop *cl)
     }
 }
 
+static void step_pipe_cfl_substeps(Pipe1D *p, double dt_total, double t_base,
+                                   double cfl_target, uint32_t *flags_out)
+{
+    const int max_substeps = 64;
+    double dt_rem = dt_total;
+    double t_sub  = t_base;
+    int sub;
+
+    for (sub = 0; sub < max_substeps && dt_rem > 1.0e-12; ++sub) {
+        double dt_cfl = pipe1d_fast_dt(p, cfl_target);
+        double dt_sub;
+        if (!isfinite(dt_cfl) || dt_cfl <= 1.0e-12 || dt_cfl >= dt_rem) {
+            dt_sub = dt_rem;
+        } else if (sub == max_substeps - 1) {
+            double dt_ceil = dt_cfl * (0.95 / cfl_target);
+            if (flags_out && dt_rem > dt_ceil) {
+                *flags_out |= SIM_WARN_CFL_SAT;
+            }
+            dt_sub = core_min(dt_rem, dt_ceil);
+        } else {
+            int rem_slots = max_substeps - sub;
+            int n_div = (int)ceil(dt_rem / dt_cfl);
+            dt_sub = (n_div <= rem_slots)
+                     ? (dt_rem / (double)(n_div > 0 ? n_div : 1))
+                     : dt_cfl;
+        }
+        if (core_pipe1d_step(p, dt_sub, t_sub) != 0 && flags_out) {
+            *flags_out |= SIM_ERR_NAN;
+        }
+        t_sub  += dt_sub;
+        dt_rem -= dt_sub;
+    }
+}
+
 static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
 {
     const SimClSocketBus *cur = &cl->sock_cur;
     SimClSocketBus *nxt       = &cl->sock_next;
     const int n_cyl           = cl->crank_cfg.n_cyl;
-    const int max_substeps    = 16;
     const double alpha_port   = dt_1d / (dt_1d + 4.0e-4);
     double p_man_pa    = core_clamp(cur->intake_out.p_man_pa, 12000.0, 400000.0);
     double T_man_K     = core_clamp(cur->env_out.T_amb_K +
@@ -2041,7 +2115,7 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
     double T_exh_man_K = core_clamp(cur->exh_T_avg_K, cur->env_out.T_amb_K, 1500.0);
     double t_base      = cl->clk.time_s - dt_1d;
     double col_wave_sum = 0.0;
-    int k, sub;
+    int k;
 
     for (k = 0; k < n_cyl && k < KIN_MAX_CYL; ++k) {
         Pipe1D *pin      = &cl->pipe_in[k];
@@ -2052,7 +2126,6 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
         double cp_in     = pin->gamma * pin->R_gas / (pin->gamma - 1.0);
         double cp_ex     = pex->gamma * pex->R_gas / (pex->gamma - 1.0);
         double u_c, p_c, T_c, rho_c, m_cap, m_bc;
-        double dt_rem, t_sub;
         double p_p, T_p, r_col, u_col, p_col, T_col, a_col;
 
         cl->acc_1d_int_kg[k] = 0.0;
@@ -2070,24 +2143,7 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
                                 ? (cp_in * T_c + 0.5 * u_c * u_c)
                                 : (cp_in * T_cyl_k);
 
-        dt_rem = dt_1d;
-        t_sub  = t_base;
-        for (sub = 0; sub < max_substeps && dt_rem > 1.0e-12; ++sub) {
-            double dt_cfl = pipe1d_fast_dt(pin, 0.80);
-            double dt_sub;
-            if (!isfinite(dt_cfl) || dt_cfl <= 1.0e-12 || dt_cfl >= dt_rem || sub == max_substeps - 1) {
-                dt_sub = dt_rem;
-            } else {
-                int n_div = (int)ceil(dt_rem / dt_cfl);
-                if (n_div > max_substeps - sub) n_div = max_substeps - sub;
-                dt_sub = dt_rem / (double)(n_div > 0 ? n_div : 1);
-            }
-            if (core_pipe1d_step(pin, dt_sub, t_sub) != 0) {
-                cl->flags |= SIM_ERR_NAN;
-            }
-            t_sub  += dt_sub;
-            dt_rem -= dt_sub;
-        }
+        step_pipe_cfl_substeps(pin, dt_1d, t_base, 0.80, &cl->flags);
 
         pipe_cell_puT(pin, GHI(pin), NULL, &p_p, &T_p);
         if (!isfinite(p_p) || !isfinite(T_p) || p_p <= 0.0 || T_p <= 0.0) {
@@ -2112,24 +2168,7 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
                                 ? (cp_ex * T_cyl_k)
                                 : (cp_ex * T_c + 0.5 * u_c * u_c);
 
-        dt_rem = dt_1d;
-        t_sub  = t_base;
-        for (sub = 0; sub < max_substeps && dt_rem > 1.0e-12; ++sub) {
-            double dt_cfl = pipe1d_fast_dt(pex, 0.80);
-            double dt_sub;
-            if (!isfinite(dt_cfl) || dt_cfl <= 1.0e-12 || dt_cfl >= dt_rem || sub == max_substeps - 1) {
-                dt_sub = dt_rem;
-            } else {
-                int n_div = (int)ceil(dt_rem / dt_cfl);
-                if (n_div > max_substeps - sub) n_div = max_substeps - sub;
-                dt_sub = dt_rem / (double)(n_div > 0 ? n_div : 1);
-            }
-            if (core_pipe1d_step(pex, dt_sub, t_sub) != 0) {
-                cl->flags |= SIM_ERR_NAN;
-            }
-            t_sub  += dt_sub;
-            dt_rem -= dt_sub;
-        }
+        step_pipe_cfl_substeps(pex, dt_1d, t_base, 0.80, &cl->flags);
 
         pipe_cell_puT(pex, GLO(pex), NULL, &p_p, &T_p);
         if (!isfinite(p_p) || !isfinite(T_p) || p_p <= 0.0 || T_p <= 0.0) {
@@ -2247,9 +2286,15 @@ static void cl_step_med(SimClosedLoop *cl, double dt_med)
         in_ia.T_amb_K             = cur->env_out.T_amb_K +
                                     0.35 * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0);
         in_ia.T_coolant_K         = cur->cool_T_eng_K;
-        in_ia.v_bus_V             = cur->harness_out.v_act_eng_V[HPACT_ETC];
+        in_ia.v_bus_V             = (cl->harness.cfg.act[HPACT_ETC].fault == WIRE_FAULT_SHORT_VBATT)
+                                    ? 0.0 : cur->harness_out.v_act_eng_V[HPACT_ETC];
         in_ia.throttle_cmd        = cur->ecu_ctrl_out.etc_cmd;
-        in_ia.iacv_cmd            = (cur->harness_out.v_act_eng_V[HPACT_IACV] > 4.0) ? cur->ecu_ctrl_out.iacv_cmd : 0.0;
+        {
+            double v_iacv = cur->harness_out.v_act_eng_V[HPACT_IACV];
+            in_ia.iacv_cmd = (cl->harness.cfg.act[HPACT_IACV].fault == WIRE_FAULT_SHORT_VBATT && v_iacv > 4.0)
+                             ? 1.0
+                             : ((v_iacv > 4.0) ? cur->ecu_ctrl_out.iacv_cmd : 0.0);
+        }
         in_ia.mdot_eng_demand_kgs = core_max(mdot_eng_demand, 0.0);
 
         core_intake_step(&cl->intake, &in_ia, dt_med);
@@ -2259,13 +2304,29 @@ static void cl_step_med(SimClosedLoop *cl, double dt_med)
     /* 4. Fuel Delivery Rail Hydraulics */
     {
         FuelSocketIn in_fd;
+        double v_lp  = cur->harness_out.v_act_eng_V[HPACT_LP_PUMP];
+        double v_scv = cur->harness_out.v_act_eng_V[HPACT_SCV];
         memset(&in_fd, 0, sizeof(in_fd));
         in_fd.omega_drive_rads = cur->omega_crank;
         in_fd.v_bus_V          = cur->v_bus_V;
-        in_fd.lp_pump_duty     = (cur->harness_out.v_act_eng_V[HPACT_LP_PUMP] > 6.0)
-                                 ? cur->ecu_ctrl_out.lp_pump_duty : 0.0;
-        in_fd.scv_duty         = (cur->harness_out.v_act_eng_V[HPACT_SCV] > 3.0)
-                                 ? cur->ecu_ctrl_out.scv_duty : 0.0;
+        if (cl->harness.cfg.act[HPACT_LP_PUMP].fault == WIRE_FAULT_SHORT_VBATT && v_lp > 4.0) {
+            in_fd.lp_pump_duty = 1.0;
+        } else if (v_lp >= 10.0) {
+            in_fd.lp_pump_duty = cur->ecu_ctrl_out.lp_pump_duty;
+        } else if (v_lp > 4.0) {
+            in_fd.lp_pump_duty = cur->ecu_ctrl_out.lp_pump_duty * ((v_lp - 4.0) / 6.0);
+        } else {
+            in_fd.lp_pump_duty = 0.0;
+        }
+        if (cl->harness.cfg.act[HPACT_SCV].fault == WIRE_FAULT_SHORT_VBATT && v_scv > 4.0) {
+            in_fd.scv_duty = 1.0;
+        } else if (v_scv >= 10.0) {
+            in_fd.scv_duty = cur->ecu_ctrl_out.scv_duty;
+        } else if (v_scv > 3.0) {
+            in_fd.scv_duty = cur->ecu_ctrl_out.scv_duty * ((v_scv - 3.0) / 7.0);
+        } else {
+            in_fd.scv_duty = 0.0;
+        }
         in_fd.prv_setpoint_pa  = cur->ecu_ctrl_out.prv_setpoint_pa;
         in_fd.Q_inj_demand_m3s = cl->acc_1ms_fuel_inj_m3 / dt_med;
         in_fd.T_fuel_K         = cur->env_out.T_amb_K;
@@ -2315,7 +2376,12 @@ static void cl_step_med(SimClosedLoop *cl, double dt_med)
         in_ex.mdot_exh_kgs    = mdot_exh_avg;
         in_ex.T_exh_K         = T_exh_filt;
         in_ex.lambda_actual   = cur->comb_lambda_avg;
-        in_ex.wg_cmd          = (cur->harness_out.v_act_eng_V[HPACT_WG] > 4.0) ? cur->ecu_ctrl_out.wg_cmd : 0.0;
+        {
+            double v_wg = cur->harness_out.v_act_eng_V[HPACT_WG];
+            in_ex.wg_cmd = (cl->harness.cfg.act[HPACT_WG].fault == WIRE_FAULT_SHORT_VBATT && v_wg > 4.0)
+                           ? 1.0
+                           : ((v_wg > 4.0) ? cur->ecu_ctrl_out.wg_cmd : 0.0);
+        }
         in_ex.egr_cmd         = 0.0;
 
         core_exh_step(&cl->exh, &in_ex, dt_med);
@@ -2513,7 +2579,9 @@ static void cl_step_slow(SimClosedLoop *cl, double dt_slow)
         in_bh.Q_fric_block_W    = (cl->acc_10ms_comb_liner_J + 0.5 * cl->acc_10ms_comb_piston_J +
                                    cl->acc_10ms_fric_block_J) / dt_slow;
         in_bh.T_coolant_K       = cur->cool_T_eng_K;
-        in_bh.coolant_flow_frac = cur->cool_flow_frac;
+        in_bh.coolant_flow_frac = cl->cooling.cfg.fault_drive_broken
+                                  ? core_max(cur->cool_flow_frac, 0.25)
+                                  : cur->cool_flow_frac;
         in_bh.T_oil_K           = cur->oil_T_K;
         in_bh.T_amb_K           = cur->env_out.T_amb_K;
         in_bh.F_shaking_N       = cur->crank_F1_shaking_N;
@@ -2531,8 +2599,11 @@ static void cl_step_slow(SimClosedLoop *cl, double dt_slow)
 
     /* 2. Coolant Jacket, Thermostat, Radiator & Electric Fan */
     {
+        double Q_cool_tot = cur->bh_out.Q_to_coolant_W + (cl->acc_10ms_gasket_heat_J / dt_slow);
+        cl->acc_10ms_gasket_heat_J = 0.0;
+
         core_cooling_step(&cl->cooling, cur->omega_crank, 1.0,
-                          cur->bh_out.Q_to_coolant_W, cur->env_out.v_veh_ms,
+                          Q_cool_tot, cur->env_out.v_veh_ms,
                           cur->env_out.T_amb_K, dt_slow);
         nxt->cool_T_eng_K        = cl->cooling.T_eng_K;
         nxt->cool_flow_frac      = core_clamp(cl->cooling.Q_pump_m3s / 0.00035, 0.0, 1.0);
@@ -2669,9 +2740,15 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
 
     core_elec_init_default(&cl->elec);
     /* Planetary gear-reduction starter & 850 CCA AGM battery matched to 2.0L I4 compression */
-    cl->elec.batt.r_cell_ref_Ohm     = 0.0014;
-    cl->elec.starter.gear_ratio      = 20.0;
-    cl->elec.starter.k_t_Nm_per_A    = 0.038;
+    if (is_diesel) {
+        cl->elec.batt.r_cell_ref_Ohm     = 0.0010;
+        cl->elec.starter.gear_ratio      = 26.0;
+        cl->elec.starter.k_t_Nm_per_A    = 0.048;
+    } else {
+        cl->elec.batt.r_cell_ref_Ohm     = 0.0014;
+        cl->elec.starter.gear_ratio      = 20.0;
+        cl->elec.starter.k_t_Nm_per_A    = 0.038;
+    }
     cl->elec.starter.k_e_Vs_per_rad  = 0.017;
     cl->elec.starter.R_armature_Ohm  = 0.015;
     cl->elec.starter.I_no_load_A     = 28.0;
@@ -2706,7 +2783,10 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
 
     core_harness_init_default(&cl->harness);
     cl->harness.cfg.act[HPACT_IGN1].r_src_Ohm = 0.03; /* Direct switched +12V ignition relay feed */
+    cl->harness.cfg.sens[HPIN_CLT].is_differential = 1; /* Dedicated 2-wire NTC sensor ground return */
     core_ecuf_init_default(&cl->ecu_fnd);
+    cl->ecu_fnd.cfg.cmp_ref_rise_deg = 657.0;
+    cl->ecu_fnd.cfg.cmp_corr_tol_deg = 10.0;
     core_ecuc_init(&cl->ecu_ctrl, eng_type);
     cl->ecu_ctrl.cfg.n_cyl         = cl->crank_cfg.n_cyl;
     cl->ecu_ctrl.cfg.V_cyl_disp_m3 = cl->crank_cfg.V_d;
@@ -3100,11 +3180,36 @@ void sim_cl_set_engine_fault(SimClosedLoop *cl, SimClEngineFaultId fault_id, dou
     case CL_FAULT_AC_SEIZED:
         cl->pcv_ac.cfg.fault_ac_seized = on;
         break;
-    case CL_FAULT_TIMING_JUMPED_TEETH:
-        cl->timing_drive.cfg.fault_jumped_teeth = (int32_t)value;
+    case CL_FAULT_TIMING_JUMPED_TEETH: {
+        int32_t prev_t = cl->timing_drive.cfg.fault_jumped_teeth;
+        int32_t new_t  = (int32_t)value;
+        double r       = (cl->timing_drive.cfg.ratio > 0.0) ? cl->timing_drive.cfg.ratio : 2.0;
+        double z_cam   = (double)(cl->timing_drive.cfg.z_cam > 0 ? cl->timing_drive.cfg.z_cam : 48);
+        double tooth_rad = CORE_TWO_PI / z_cam;
+        cl->timing_drive.cfg.fault_jumped_teeth = new_t;
+        cl->timing_drive.theta_cam_rad -= (double)(new_t - prev_t) * tooth_rad;
+        if (new_t == 0) {
+            cl->timing_drive.theta_cam_rad += (double)cl->timing_drive.jumped_teeth_accum * tooth_rad;
+            cl->timing_drive.jumped_teeth_accum = 0;
+        }
+        cl->timing_drive.phase_error_crank_deg =
+            (cl->timing_drive.theta_cam_rad - cl->crank.theta / r) * r * (180.0 / CORE_PI);
         break;
+    }
     case CL_FAULT_DPF_CLOGGED:
         cl->smoke.cfg.fault_dpf_clogged = on;
+        break;
+    case CL_FAULT_TIMING_SNAPPED:
+        cl->timing_drive.cfg.fault_snapped = on;
+        if (!on) {
+            double r = (cl->timing_drive.cfg.ratio > 0.0) ? cl->timing_drive.cfg.ratio : 2.0;
+            core_td_reset(&cl->timing_drive, cl->crank.theta, cl->crank.omega);
+            cl->timing_drive.phase_error_crank_deg =
+                (cl->timing_drive.theta_cam_rad - cl->crank.theta / r) * r * (180.0 / CORE_PI);
+        }
+        break;
+    case CL_FAULT_PULLEY_DELAM:
+        cl->pulley.cfg.fault_delaminated = on;
         break;
     default:
         break;
@@ -3116,6 +3221,8 @@ void sim_cl_clear_dtcs(SimClosedLoop *cl)
     if (!cl) {
         return;
     }
+    cl->ign_pri_hold_s = 0.0;
+    cl->inj_ckt_hold_s = 0.0;
     core_ecu_clear_dtcs(&cl->ecu_fnd);
     cl->sock_cur.ecu_fnd_out  = cl->ecu_fnd.out;
     cl->sock_next.ecu_fnd_out = cl->ecu_fnd.out;

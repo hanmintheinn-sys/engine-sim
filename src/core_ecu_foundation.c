@@ -17,6 +17,8 @@ void core_ecu_init_default(EcuFoundationState *st) {
     c->adc_alpha        = 0.25;
     c->wdt_timeout_s    = 0.050;
     c->dtc_confirm_cnt  = 5;
+    c->cmp_ref_rise_deg = -1.0;
+    c->cmp_corr_tol_deg = 10.0;
 
     for (int i = 0; i < ECU_ADC_CHANNELS; i++) {
         st->adc[i].v_min_V  = 0.15;
@@ -31,7 +33,11 @@ void core_ecu_init_default(EcuFoundationState *st) {
 
 void core_ecu_clear_dtcs(EcuFoundationState *st) {
     if (!st) return;
+    int32_t prev_cmp = st->diag.prev_cmp_level;
+    double  run_t    = st->diag.run_time_s;
     memset(&st->diag, 0, sizeof(st->diag));
+    st->diag.prev_cmp_level  = prev_cmp;
+    st->diag.run_time_s      = run_t;
     st->out.mil_on           = 0;
     st->out.limp_home        = 0;
     st->out.dtc_active_count = 0;
@@ -65,7 +71,14 @@ static void ecu_update_dtc(EcuFoundationState *st, EcuDtcCode code, int fault_no
     }
 }
 
-static void ecu_run_sync(EcuFoundationState *st, int ckp_dig, int cmp_dig) {
+static double ecu_wrap_diff(double diff, double period) {
+    double half = 0.5 * period;
+    double w = fmod(diff + half, period);
+    if (w < 0.0) w += period;
+    return w - half;
+}
+
+static void ecu_run_sync(EcuFoundationState *st, int ckp_dig, int cmp_dig, double dt_s) {
     EcuSyncState *s = &st->sync;
     const EcuCfg *c = &st->cfg;
     double now = st->cpu.sim_time_s;
@@ -114,6 +127,30 @@ static void ecu_run_sync(EcuFoundationState *st, int ckp_dig, int cmp_dig) {
         s->rpm              = 0.0;
         s->omega_crank_rads = 0.0;
     }
+
+    /* CMP signal presence & Cam/Crank correlation phase tracking */
+    {
+        int cmp_lvl = cmp_dig ? 1 : 0;
+        if (cmp_lvl != st->diag.prev_cmp_level) {
+            st->diag.cmp_silent_deg = 0.0;
+            if (cmp_lvl && c->cmp_ref_rise_deg >= 0.0 &&
+                s->mode != ECU_SYNC_NONE && s->rpm > 150.0) {
+                double dt_since = now - s->last_edge_t_s;
+                double d_th = s->omega_crank_rads * (180.0 / ECU_PI) * (dt_since > 0.0 ? dt_since : 0.0);
+                if (d_th > 18.0) d_th = 18.0;
+                double th_interp = s->crank_angle_deg + d_th;
+                double tol = (c->cmp_corr_tol_deg > 0.5) ? c->cmp_corr_tol_deg : 10.0;
+                double err = (s->mode == ECU_SYNC_FULL_720)
+                             ? ecu_wrap_diff(th_interp - c->cmp_ref_rise_deg, 720.0)
+                             : ecu_wrap_diff(th_interp - c->cmp_ref_rise_deg, 360.0);
+                st->diag.cmp_phase_fault = (fabs(err) > tol) ? 1 : 0;
+            }
+        } else if (c->cmp_ref_rise_deg >= 0.0 && s->mode != ECU_SYNC_NONE && s->rpm > 150.0) {
+            st->diag.cmp_silent_deg += s->omega_crank_rads * (180.0 / ECU_PI) * dt_s;
+            if (st->diag.cmp_silent_deg > 1000.0) st->diag.cmp_silent_deg = 1000.0;
+        }
+        st->diag.prev_cmp_level = cmp_lvl;
+    }
 }
 
 static void ecu_run_adc_1ms(EcuFoundationState *st, const uint16_t raw[ECU_ADC_CHANNELS]) {
@@ -129,7 +166,7 @@ static void ecu_run_adc_1ms(EcuFoundationState *st, const uint16_t raw[ECU_ADC_C
     }
 }
 
-static void ecu_run_diag_10ms(EcuFoundationState *st) {
+static void ecu_run_diag_10ms(EcuFoundationState *st, const EcuSocketIn *in) {
     ecu_update_dtc(st, DTC_MAP_RANGE,   st->adc[ECU_ADC_MAP].fault_range,   0);
     ecu_update_dtc(st, DTC_CLT_RANGE,   st->adc[ECU_ADC_CLT].fault_range,   0);
     ecu_update_dtc(st, DTC_IAT_RANGE,   st->adc[ECU_ADC_IAT].fault_range,   0);
@@ -142,6 +179,55 @@ static void ecu_run_diag_10ms(EcuFoundationState *st) {
                      st->adc[ECU_ADC_TPS1].fault_range ||
                      st->adc[ECU_ADC_TPS2].fault_range;
     ecu_update_dtc(st, DTC_TPS_CORR, tps_fault, 1);
+
+    if (st->cfg.cmp_ref_rise_deg >= 0.0) {
+        int running_sync = (st->sync.mode != ECU_SYNC_NONE && st->sync.rpm > 150.0) ? 1 : 0;
+        int cmp_lost = (running_sync && st->diag.cmp_silent_deg > 760.0) ? 1 : 0;
+        int cam_corr = (running_sync && st->diag.cmp_phase_fault) ? 1 : 0;
+        ecu_update_dtc(st, DTC_CMP_LOSS,       cmp_lost, 0);
+        ecu_update_dtc(st, DTC_CAM_CRANK_CORR, cam_corr, 0);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_O2) {
+        int o2_bad = (in->v_o2_V < 0.25 || in->v_o2_V > 4.75) ? 1 : 0;
+        ecu_update_dtc(st, DTC_O2_FAULT, o2_bad, 0);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_RAIL) {
+        int rail_low = (st->sync.mode == ECU_SYNC_FULL_720 && st->sync.rpm > 450.0 &&
+                        st->diag.run_time_s >= 0.50 && in->p_rail_tgt_pa > 5.0e4 &&
+                        in->p_rail_pa < 0.65 * in->p_rail_tgt_pa) ? 1 : 0;
+        ecu_update_dtc(st, DTC_RAIL_PRESS_LOW, rail_low, 0);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_OIL) {
+        int oil_low = (st->sync.mode == ECU_SYNC_FULL_720 && st->sync.rpm > 450.0 &&
+                       st->diag.run_time_s >= 0.50 && in->p_oil_pa < 75000.0) ? 1 : 0;
+        ecu_update_dtc(st, DTC_OIL_PRESS_LOW, oil_low, 1);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_OVERHEAT) {
+        int clt_hot = (!st->adc[ECU_ADC_CLT].fault_range && in->T_clt_K >= 383.15) ? 1 : 0;
+        ecu_update_dtc(st, DTC_CLT_OVERTEMP, clt_hot, 1);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_BOOST) {
+        int overboost = (st->sync.rpm > 1200.0 && in->p_boost_pa > 235000.0) ? 1 : 0;
+        ecu_update_dtc(st, DTC_OVERBOOST, overboost, 1);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_IGN) {
+        ecu_update_dtc(st, DTC_IGN_PRIMARY, in->ign_pri_fault ? 1 : 0, 0);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_INJ) {
+        ecu_update_dtc(st, DTC_INJ_CIRCUIT, in->inj_ckt_fault ? 1 : 0, 0);
+    }
+
+    if (in->diag_en_mask & ECU_DIAG_EN_DPF) {
+        int dpf_clog = (in->is_diesel && in->dpf_clogged_flag) ? 1 : 0;
+        ecu_update_dtc(st, DTC_DPF_CLOGGED, dpf_clog, 0);
+    }
 
     int32_t cnt = 0;
     for (int i = 1; i < ECU_DTC_MAX; i++) {
@@ -157,7 +243,12 @@ void core_ecu_step(EcuFoundationState *st, const EcuSocketIn *in, double dt_s) {
     st->cpu.sim_time_s += dt_s;
 
     /* 1. High-rate CKP/CMP edge capture (runs every call) */
-    ecu_run_sync(st, in->ckp_dig, in->cmp_dig);
+    ecu_run_sync(st, in->ckp_dig, in->cmp_dig, dt_s);
+    if (st->sync.mode != ECU_SYNC_NONE && st->sync.rpm > 400.0) {
+        st->diag.run_time_s += dt_s;
+    } else if (st->sync.rpm < 200.0) {
+        st->diag.run_time_s = 0.0;
+    }
 
     /* 2. Watchdog Timer */
     if (in->kick_wdt) {
@@ -178,7 +269,7 @@ void core_ecu_step(EcuFoundationState *st, const EcuSocketIn *in, double dt_s) {
     if (st->cpu.acc_10ms_s + 1e-12 >= 0.010) {
         st->cpu.acc_10ms_s -= 0.010;
         st->cpu.cnt_10ms++;
-        ecu_run_diag_10ms(st);
+        ecu_run_diag_10ms(st, in);
         work += 0.15;
     }
 

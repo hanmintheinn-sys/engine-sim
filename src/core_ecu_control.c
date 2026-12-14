@@ -258,9 +258,11 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
             double m_base = m_air_cyl / (c->afr_stoich * lam_tgt);
             m_fuel_cmd = m_base * (1.0 + stft) * (1.0 + st->ltft) * cold_enrich;
         } else {
-            /* Diesel: torque-based fuel demand bounded by smoke limit (lam >= 1.25) */
+            /* Diesel: idle governor below 2% pedal, torque-based demand bounded by smoke limit (lam >= 1.25) */
             double eff_ped = limp ? ecuc_clamp(pedal, 0.0, 0.35) : pedal;
-            double m_req   = (1.0e-5 + 5.5e-5 * eff_ped) * cold_enrich;
+            double m_req   = (pedal < 0.02 && in->sync_ok)
+                             ? (2.0e-6 + 5.5e-5 * idle_out) * cold_enrich
+                             : (1.0e-5 + 5.5e-5 * eff_ped) * cold_enrich;
             double m_smoke = m_air_cyl / (c->afr_stoich * 1.25);
             m_fuel_cmd = (m_req < m_smoke) ? m_req : m_smoke;
         }

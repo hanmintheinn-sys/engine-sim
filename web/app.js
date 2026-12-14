@@ -68,6 +68,8 @@ const OSC_CH_META = [
 ];
 
 const PCODE_DESC = {
+    16: 'Crankshaft/Camshaft Position Correlation (Bank 1 Sensor A)',
+    87: 'Fuel Rail/System Pressure - Too Low',
     106: 'MAP/BARO Circuit Range/Performance',
     107: 'MAP Sensor Circuit Low Input (Short GND)',
     108: 'MAP Sensor Circuit High Input (Short VBATT)',
@@ -77,9 +79,18 @@ const PCODE_DESC = {
     118: 'ECT/CLT Sensor Circuit High Input (Open)',
     122: 'TPS Sensor A Circuit Low Input (Short GND)',
     123: 'TPS Sensor A Circuit High Input (Short VBATT)',
+    130: 'O2 Sensor Circuit Performance / Short VBATT',
+    134: 'O2 Sensor Circuit No Activity Detected (Open/Low)',
+    201: 'Injector Circuit/Open - Cylinder 1',
+    217: 'Engine Coolant Over Temperature Condition (Thermal Limp)',
+    234: 'Turbocharger Overboost Condition (Boost Limp)',
     335: 'Crankshaft Position Sensor A Circuit / Sync Lost',
+    340: 'Camshaft Position Sensor A Circuit / Signal Loss',
+    351: 'Ignition Coil A Primary/Secondary Circuit',
+    524: 'Engine Oil Pressure Too Low (Lubrication Limp)',
     562: 'System Voltage Low (Charging/Battery)',
     606: 'ECM/PCM Processor Watchdog Timeout',
+    2002: 'Diesel Particulate Filter Efficiency Below Threshold (Clogged)',
     2135: 'TPS Sensor A/B Voltage Correlation (Limp-Home)',
 };
 
@@ -106,6 +117,8 @@ const ENG_FAULTS = [
     { id: 16, name: 'CL_FAULT_AC_SEIZED' },
     { id: 17, name: 'CL_FAULT_TIMING_JUMPED_TEETH' },
     { id: 18, name: 'CL_FAULT_DPF_CLOGGED' },
+    { id: 19, name: 'CL_FAULT_TIMING_SNAPPED' },
+    { id: 20, name: 'CL_FAULT_PULLEY_DELAM' },
 ];
 
 const ui = {
