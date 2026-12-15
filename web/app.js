@@ -1,6 +1,11 @@
 import createEngineCore from './engine_core.mjs';
 import { createNativeWsModule } from './ws_bridge.js';
 import * as THREE from './vendor/three.module.min.js';
+import {
+    loadEngineSpecSafe,
+    ENGINE_PROFILE_POD_SIZE,
+    formatProfileErrField,
+} from './engine_spec_loader.js';
 /* === HMTECH_GLB_IMPORTS_BEGIN === */
 import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_mapper.js';
 import { parseGLB, buildThreeSceneFromGLB } from './glb_loader.js';
@@ -38,6 +43,7 @@ const LAYOUT_NAMES = {
     7: 'I6',
     8: 'V6',
     9: 'V8',
+    10: 'CUSTOM',
 };
 
 const FUEL_NAMES = {
@@ -176,6 +182,10 @@ const ui = {
     selLayout: document.getElementById('sel-layout'),
     selFuel: document.getElementById('sel-fuel'),
     selPhysics: document.getElementById('sel-physics'),
+    selSpecProfile: document.getElementById('sel-spec-profile'),
+    btnUploadSpec: document.getElementById('btn-upload-spec'),
+    inpSpecFile: document.getElementById('inp-spec-file'),
+    specStatusBanner: document.getElementById('spec-status-banner'),
     runnerBar: document.getElementById('runner-bar'),
     runnerInVal: document.getElementById('runner-in-val'),
     runnerExVal: document.getElementById('runner-ex-val'),
@@ -284,6 +294,7 @@ const state = {
     physicsMode: 2, // 2 = Phase 5C default, 0 = Fast MVEM, 1 = 0D+1D Euler
     clEngType: 0,   // 0 = SI Gasoline, 1 = CI Diesel
     nCyl: 4,
+    activeProfile: null,
     runnerHistIn: [],
     runnerHistEx: [],
     geom: {
@@ -2530,7 +2541,8 @@ function syncPhysicsModeUI() {
     const fuelLabel = p5c
         ? (state.clEngType === 1 ? 'CI Diesel CRDI' : 'SI Gasoline')
         : (FUEL_NAMES[state.fuelMode] || 'SI MPI (PFI)');
-    ui.hudLayout.textContent = `${LAYOUT_NAMES[state.layoutId] || state.layoutId} · ${state.nCyl} CYL · ${fuelLabel} · ${physLabel}`;
+    const profPrefix = state.activeProfile ? `[${state.activeProfile.engineId}] · ` : '';
+    ui.hudLayout.textContent = `${profPrefix}${LAYOUT_NAMES[state.layoutId] || state.layoutId} · ${state.nCyl} CYL · ${fuelLabel} · ${physLabel}`;
     ui.gaugeModeTag.textContent = p5c
         ? `PHASE 5C · ${state.clEngType === 1 ? 'CI CRDI' : 'SI'}`
         : `${fuelLabel.toUpperCase()} · ${is0D1D ? 'NASA-7/1D' : 'MVEM'}`;
@@ -2547,7 +2559,128 @@ function syncPhysicsModeUI() {
     syncPhase5CControlButtonsUI();
 }
 
+function setSpecStatusBanner(kind, message) {
+    if (!ui.specStatusBanner) return;
+    ui.specStatusBanner.className = kind ? `spec-banner ${kind}` : 'spec-banner';
+    ui.specStatusBanner.textContent = message;
+}
+
+async function applyEngineSpecFromJsonText(rawText, sourceLabel = 'JSON spec') {
+    if (!state.wasm) return false;
+    const res = loadEngineSpecSafe(rawText);
+    if (!res.ok) {
+        setSpecStatusBanner('err', `Validation failed (${sourceLabel}): ${res.message}`);
+        return false;
+    }
+
+    const podPtr = state.wasm._wasm_get_profile_pod_ptr();
+    const podSz = state.wasm._wasm_get_profile_pod_size();
+    const abiVer = state.wasm._wasm_get_profile_abi_version();
+    if (!podPtr || podSz !== ENGINE_PROFILE_POD_SIZE || abiVer !== 1) {
+        setSpecStatusBanner('err', `POD ABI mismatch (size=${podSz}, abi=${abiVer}); running engine preserved.`);
+        return false;
+    }
+
+    new Uint8Array(state.wasm.HEAPF64.buffer, podPtr, podSz).set(res.podBytes);
+
+    let rc = 0;
+    let errField = 0;
+    if (typeof state.wasm._ws_apply_profile_pod === 'function') {
+        const ack = await state.wasm._ws_apply_profile_pod(99);
+        rc = ack.rc;
+        errField = ack.errField;
+    } else {
+        rc = state.wasm._wasm_apply_profile_pod_seed(99);
+        errField = state.wasm._wasm_get_last_profile_err();
+    }
+
+    if (rc !== 0) {
+        setSpecStatusBanner(
+            'err',
+            `C99 core rejected profile (${sourceLabel}): rc=${rc}, field=${formatProfileErrField(errField)}; running engine preserved.`,
+        );
+        return false;
+    }
+
+    state.physicsMode = 2;
+    if (ui.selPhysics) ui.selPhysics.value = '2';
+    state.activeProfile = { ...res.summary, sha256Hex: res.sha256Hex };
+    state.layoutId = res.summary.layoutInt;
+    state.clEngType = res.summary.isDiesel;
+    state.fuelMode = res.summary.isDiesel ? 1 : 0;
+    if (ui.selLayout && res.summary.layoutInt <= 9) ui.selLayout.value = String(res.summary.layoutInt);
+    if (ui.selFuel) ui.selFuel.value = String(state.fuelMode);
+
+    state.peakCylBar = 1.01;
+    state.peakFpinKn = 0.0;
+    state.runnerHistIn = [];
+    state.runnerHistEx = [];
+    state.acClutchCmd = 0;
+    state.smokeDemoMode = 0;
+    state.gndCorroded = 0;
+    state.tpsSwapped = 0;
+    state.activeEngFaults.clear();
+    if (ui.activeFaultLog) ui.activeFaultLog.textContent = 'No active engine faults injected.';
+
+    if (typeof state.wasm._ws_apply_profile_pod !== 'function') {
+        state.wasm._wasm_cl_scope_reset();
+    }
+    readGeometryFromWasm();
+    buildPhase5CPinGrids();
+    if (state.audioNode) {
+        state.audioNode.port.postMessage({ type: 'reset' });
+    }
+    buildWebGLEngineScene();
+    setCameraPreset('iso');
+
+    state.ecuEnabled = true;
+    state.autoCrank = true;
+    state.autoCrankStartTime = 0;
+
+    syncPhysicsModeUI();
+    syncControlButtonsUI();
+    if (typeof state.wasm?._ws_set_paused === 'function') {
+        state.wasm._ws_set_paused(state.paused ? 1 : 0);
+    }
+    pushControlsToWasm();
+    update3DSceneFromPose(0.016);
+    updateTelemetryUI(0);
+    updateObdScanner();
+
+    setSpecStatusBanner(
+        'ok',
+        `Active: ${res.summary.engineName} | ${res.summary.displacementL}L ${res.summary.layoutType}, CR ${res.summary.compressionRatio}:1, ${res.summary.valveSummary}, Map ${res.summary.ecuMapSize}, SHA ${res.sha256Hex.slice(0, 8)}`,
+    );
+    return true;
+}
+
+async function loadBuiltinProfileFile(fileName) {
+    const urls = [`./profiles/${fileName}`, `../profiles/${fileName}`];
+    let lastErr = null;
+    for (const url of urls) {
+        try {
+            const resp = await fetch(url, { cache: 'no-store' });
+            if (resp.ok) {
+                const txt = await resp.text();
+                return await applyEngineSpecFromJsonText(txt, fileName);
+            }
+            lastErr = new Error(`HTTP ${resp.status} for ${url}`);
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+    setSpecStatusBanner('err', `Failed to fetch profile ${fileName}: ${lastErr?.message || 'unavailable'}`);
+    return false;
+}
+
+function resetActiveSpecPresetBanner() {
+    state.activeProfile = null;
+    if (ui.selSpecProfile) ui.selSpecProfile.value = '__builtin__';
+    setSpecStatusBanner('', 'Active: Built-in preset');
+}
+
 function initEngine(layoutId, fuelMode, triggerAutoCrank = true) {
+    resetActiveSpecPresetBanner();
     state.layoutId = layoutId;
     state.fuelMode = fuelMode;
     state.clEngType = (fuelMode === 0 || fuelMode === 2) ? 0 : 1;
@@ -2971,6 +3104,46 @@ function bindUIEvents() {
     ui.selFuel.addEventListener('change', () => {
         initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
     });
+
+    if (ui.selSpecProfile) {
+        let prevSpecVal = ui.selSpecProfile.value;
+        ui.selSpecProfile.addEventListener('change', async () => {
+            const val = ui.selSpecProfile.value;
+            if (val === '__builtin__') {
+                prevSpecVal = '__builtin__';
+                initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
+            } else {
+                const ok = await loadBuiltinProfileFile(val);
+                if (ok) {
+                    prevSpecVal = val;
+                } else if (!state.activeProfile) {
+                    ui.selSpecProfile.value = '__builtin__';
+                } else {
+                    ui.selSpecProfile.value = prevSpecVal;
+                }
+            }
+        });
+    }
+
+    if (ui.btnUploadSpec && ui.inpSpecFile) {
+        ui.btnUploadSpec.addEventListener('click', () => {
+            ui.inpSpecFile.value = '';
+            ui.inpSpecFile.click();
+        });
+        ui.inpSpecFile.addEventListener('change', async () => {
+            const file = ui.inpSpecFile.files && ui.inpSpecFile.files[0];
+            if (!file) return;
+            try {
+                const txt = await file.text();
+                const ok = await applyEngineSpecFromJsonText(txt, file.name);
+                if (ok && ui.selSpecProfile) {
+                    ui.selSpecProfile.value = '__builtin__';
+                }
+            } catch (err) {
+                setSpecStatusBanner('err', `Failed reading ${file.name}: ${err?.message || err}`);
+            }
+        });
+    }
 
     ui.selPhysics.addEventListener('change', () => {
         const prevMode = state.physicsMode;

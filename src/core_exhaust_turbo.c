@@ -118,19 +118,25 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     }
 
     /* 6. Turbine Power, Compressor Power & Turbo Shaft Acceleration */
-    double exp_e = (EX_GAM_EXH - 1.0) / EX_GAM_EXH;
-    double pr_turb = (st->p_exh_man_pa > p_post_turb) ? (p_post_turb / st->p_exh_man_pa) : 1.0;
-    double P_turb = c->eta_turb * m_turb * EX_CP_EXH * T_exh * (1.0 - pow(pr_turb, exp_e));
-    if (P_turb < 0.0) P_turb = 0.0;
+    double P_turb = 0.0;
+    double P_comp = 0.0;
+    if (c->pr_comp_max <= 1.0 && c->k_pr_speed <= 0.0) {
+        st->omega_turbo_rads = 0.0;
+    } else {
+        double exp_e = (EX_GAM_EXH - 1.0) / EX_GAM_EXH;
+        double pr_turb = (st->p_exh_man_pa > p_post_turb) ? (p_post_turb / st->p_exh_man_pa) : 1.0;
+        P_turb = c->eta_turb * m_turb * EX_CP_EXH * T_exh * (1.0 - pow(pr_turb, exp_e));
+        if (P_turb < 0.0) P_turb = 0.0;
 
-    double m_comp = (in->mdot_comp_kgs > 0.0) ? in->mdot_comp_kgs : m_in;
-    double P_comp = m_comp * EX_CP_AIR * (T_comp_out - T_amb);
-    if (P_comp < 0.0) P_comp = 0.0;
+        double m_comp = (in->mdot_comp_kgs > 0.0) ? in->mdot_comp_kgs : m_in;
+        P_comp = m_comp * EX_CP_AIR * (T_comp_out - T_amb);
+        if (P_comp < 0.0) P_comp = 0.0;
 
-    double w_safe = (st->omega_turbo_rads > 500.0) ? st->omega_turbo_rads : 500.0;
-    double tau_net = (P_turb - P_comp) / w_safe - c->c_turbo_fric * st->omega_turbo_rads;
-    st->omega_turbo_rads = ex_clamp(st->omega_turbo_rads + (tau_net / c->J_turbo_kgm2) * dt_s,
-                                    500.0, c->omega_turbo_max);
+        double w_safe = (st->omega_turbo_rads > 500.0) ? st->omega_turbo_rads : 500.0;
+        double tau_net = (P_turb - P_comp) / w_safe - c->c_turbo_fric * st->omega_turbo_rads;
+        st->omega_turbo_rads = ex_clamp(st->omega_turbo_rads + (tau_net / c->J_turbo_kgm2) * dt_s,
+                                        500.0, c->omega_turbo_max);
+    }
 
     /* 7. EGR Cooler & Sensor Electrical Outputs (O2 Narrowband/Wideband, EGT) */
     double T_cool = (in->T_coolant_K > 250.0) ? in->T_coolant_K : 360.0;

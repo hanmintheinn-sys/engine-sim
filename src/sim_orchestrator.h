@@ -37,6 +37,7 @@
 #include "core_ecu_control.h"
 #include "sil_registry.h"
 #include "sil_faults.h"
+#include "core_engine_profile.h"
 
 /* ============================================================================
  * Unified System Orchestrator & SimState (SPEC §7.5 - §7.6)
@@ -432,6 +433,34 @@ typedef struct {
     double                host_t_comp;
     uint32_t              flags;
     int32_t               initialized;
+
+    /* Profile-Driven Parameters & Active Profile ABI (M2) */
+    int32_t               vt_n_in_valves;
+    int32_t               vt_n_ex_valves;
+    double                vt_d_in_valve_m;
+    double                vt_d_ex_valve_m;
+    double                vt_valve_cd;
+    double                intercooler_bypass;
+    double                run_cfl_target;
+    int32_t               run_max_substeps;
+    int32_t               run_in_n_cells;
+    int32_t               run_in_en_fric;
+    int32_t               run_in_en_ht;
+    int32_t               run_ex_n_cells;
+    int32_t               run_ex_en_fric;
+    int32_t               run_ex_en_ht;
+    int32_t               _pad_run0;
+    double                run_in_length_m;
+    double                run_in_diam_m;
+    double                run_in_roughness_m;
+    double                run_in_wall_temp_K;
+    double                run_ex_length_m;
+    double                run_ex_diam_m;
+    double                run_ex_roughness_m;
+    double                run_ex_wall_temp_K;
+    int32_t               has_active_profile;
+    int32_t               _pad_prof0;
+    EngineProfilePOD      active_profile;
 } SimClosedLoop;
 
 CORE_STATIC_ASSERT(sizeof(SimClSocketBus) % sizeof(double) == 0, "SimClSocketBus stride");
@@ -442,6 +471,10 @@ CORE_STATIC_ASSERT(CORE_ALIGNOF(SimClosedLoop) == CORE_ALIGNOF(double), "SimClos
 int  sim_cl_init(SimClosedLoop *cl, EngineLayout layout, EcuCtrlEngineType eng_type,
                  double T_init_K, uint64_t seed);
 void sim_cl_reset(SimClosedLoop *cl, uint64_t seed);
+int  sim_cl_apply_profile(SimClosedLoop *cl, const EngineProfilePOD *pod, uint64_t seed);
+int  sim_cl_apply_profile_ex(SimClosedLoop *cl, const EngineProfilePOD *pod, uint64_t seed,
+                             int32_t *out_err_field);
+const EngineProfilePOD *sim_cl_get_profile(const SimClosedLoop *cl);
 void sim_cl_set_1d_euler(SimClosedLoop *cl, int32_t enable);
 int  sim_cl_step_tick(SimClosedLoop *cl);
 int  sim_cl_step_duration(SimClosedLoop *cl, double duration_s);

@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "core_engine_profile.h"
 
 /* Bridge API implemented in src/wasm_bridge.c (linked natively) */
 extern int           wasm_sim_init(int layout, int fuel_mode, uint32_t seed);
@@ -140,41 +141,49 @@ extern void          wasm_set_harness_act_fault(int pin_idx, int fault_type);
 extern void          wasm_set_harness_gnd_corroded(int corroded);
 extern void          wasm_swap_harness_sens_pins(int pin_a, int pin_b);
 extern void          wasm_clear_dtcs(void);
+extern uint8_t      *wasm_get_profile_pod_ptr(void);
+extern int           wasm_get_profile_pod_size(void);
+extern int           wasm_get_profile_abi_version(void);
+extern int           wasm_get_last_profile_err(void);
+extern int           wasm_apply_profile_pod(void);
+extern int           wasm_apply_profile_pod_seed(uint32_t seed);
 
 #define SIM5_MAGIC          0x53494D35u
 #define SIM5_VERSION        1u
+#define HMPA_MAGIC          0x484D5041u
 #define MAX_CYL_SLOTS       16
 #define MAX_HTTP_SLOTS      8
 #define MAX_TRACE_DELTA     256u
 #define MAX_SCOPE_DELTA     1024u
 #define MAX_AUDIO_DELTA     1024u
 #define WS_TX_BUF_CAP       131072u
-#define WS_RX_BUF_CAP       8192u
+#define WS_RX_BUF_CAP       16384u
 #define FILE_IO_BUF_CAP     16384u
 
-/* Control Opcodes (24-byte client -> server packet) */
+/* Control Opcodes (24-byte client -> server packet; CMD_CL_APPLY_PROFILE uses 24 + POD frame) */
 enum {
-    CMD_CL_INIT         = 1,
-    CMD_CL_RESET        = 2,
-    CMD_CL_SCOPE_RESET  = 3,
-    CMD_CL_CONTROLS     = 4,
-    CMD_CL_SET_1D_EULER = 5,
-    CMD_CL_SMOKE_DEMO   = 6,
-    CMD_SIM_INIT        = 7,
-    CMD_SIM_CONTROLS_A  = 8,
-    CMD_SIM_CONTROLS_B  = 9,
-    CMD_SIM_PHYS_MODE   = 10,
-    CMD_SET_ENG_FAULT   = 11,
-    CMD_SET_SENS_FAULT  = 12,
-    CMD_SET_ACT_FAULT   = 13,
-    CMD_SET_GND_CORR    = 14,
-    CMD_SWAP_PINS       = 15,
-    CMD_CLEAR_DTCS      = 16,
-    CMD_SIL_FAULT       = 17,
-    CMD_SET_PAUSED      = 18,
-    CMD_STEP_SINGLE     = 19,
-    CMD_SIM_RESET       = 20,
-    CMD_CL_SET_BALANCER = 21
+    CMD_CL_INIT          = 1,
+    CMD_CL_RESET         = 2,
+    CMD_CL_SCOPE_RESET   = 3,
+    CMD_CL_CONTROLS      = 4,
+    CMD_CL_SET_1D_EULER  = 5,
+    CMD_CL_SMOKE_DEMO    = 6,
+    CMD_SIM_INIT         = 7,
+    CMD_SIM_CONTROLS_A   = 8,
+    CMD_SIM_CONTROLS_B   = 9,
+    CMD_SIM_PHYS_MODE    = 10,
+    CMD_SET_ENG_FAULT    = 11,
+    CMD_SET_SENS_FAULT   = 12,
+    CMD_SET_ACT_FAULT    = 13,
+    CMD_SET_GND_CORR     = 14,
+    CMD_SWAP_PINS        = 15,
+    CMD_CLEAR_DTCS       = 16,
+    CMD_SIL_FAULT        = 17,
+    CMD_SET_PAUSED       = 18,
+    CMD_STEP_SINGLE      = 19,
+    CMD_SIM_RESET        = 20,
+    CMD_CL_SET_BALANCER  = 21,
+    CMD_CL_APPLY_PROFILE = 22
 };
 
 /* Static server memory (zero malloc) */
@@ -794,6 +803,48 @@ static void handle_cmd_24(const uint8_t pkt[24])
     }
 }
 
+static void handle_profile_upload_frame(const uint8_t *payload, size_t plen)
+{
+    uint32_t seed = 1u;
+    uint32_t req_seq = 0u;
+    uint32_t pod_sz = 0u;
+    int32_t  rc = (int32_t)SIM_ERR_CONFIG;
+    int32_t  err_field = (int32_t)EP_ERR_STRUCT_SIZE;
+    int      expected = wasm_get_profile_pod_size();
+    uint8_t *dst = wasm_get_profile_pod_ptr();
+    uint8_t  ack[16];
+    size_t   off = 0u;
+
+    if (plen >= 16u) {
+        memcpy(&seed, payload + 4u, 4u);
+        memcpy(&req_seq, payload + 8u, 4u);
+        memcpy(&pod_sz, payload + 12u, 4u);
+    }
+
+    if (expected > 0 && dst != NULL &&
+        pod_sz == (uint32_t)expected &&
+        plen == 24u + (size_t)expected) {
+        memcpy(dst, payload + 24u, (size_t)expected);
+        rc = (int32_t)wasm_apply_profile_pod_seed(seed ? seed : 1u);
+        err_field = (int32_t)wasm_get_last_profile_err();
+        if (rc == 0) {
+            wasm_cl_scope_reset();
+            sync_delta_cursors();
+            g_last_trace_count = 0u;
+            g_geom_seq++;
+            (void)ws_stream_snapshot(0u);
+        }
+    }
+
+    put_u32(ack, &off, HMPA_MAGIC);
+    put_u32(ack, &off, req_seq);
+    put_i32(ack, &off, rc);
+    put_i32(ack, &off, err_field);
+    if (ws_send_frame(g_ws_fd, 0x02u, ack, sizeof(ack)) != 0) {
+        ws_close_client();
+    }
+}
+
 static void ws_on_readable(void)
 {
     ssize_t n;
@@ -852,10 +903,14 @@ static void ws_on_readable(void)
         }
 
         if (opcode == 0x02u) {
-            size_t pos = 0u;
-            while (pos + 24u <= (size_t)plen) {
-                handle_cmd_24(g_ws_rx + hdr + pos);
-                pos += 24u;
+            if ((size_t)plen >= 24u && g_ws_rx[hdr] == (uint8_t)CMD_CL_APPLY_PROFILE) {
+                handle_profile_upload_frame(g_ws_rx + hdr, (size_t)plen);
+            } else {
+                size_t pos = 0u;
+                while (pos + 24u <= (size_t)plen) {
+                    handle_cmd_24(g_ws_rx + hdr + pos);
+                    pos += 24u;
+                }
             }
         } else if (opcode == 0x09u) {
             (void)ws_send_frame(g_ws_fd, 0x0Au, g_ws_rx + hdr, (size_t)plen);
@@ -1001,6 +1056,12 @@ static void handle_http_connection(int fd)
 
     if (strcmp(target, "/") == 0) {
         snprintf(fpath, sizeof(fpath), "%s/index.html", g_web_dir);
+    } else if (strncmp(target, "/profiles/", 10) == 0 && strchr(target + 10, '/') == NULL) {
+        struct stat p_st;
+        snprintf(fpath, sizeof(fpath), "%s/../profiles/%s", g_web_dir, target + 10);
+        if (stat(fpath, &p_st) != 0) {
+            snprintf(fpath, sizeof(fpath), "profiles/%s", target + 10);
+        }
     } else {
         snprintf(fpath, sizeof(fpath), "%s%s", g_web_dir, target);
     }

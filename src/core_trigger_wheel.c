@@ -43,7 +43,7 @@ int core_tw_validate(TriggerWheelCfg *cfg) {
     if (cfg->outer_diameter_m <= 0.01 || cfg->inner_diameter_m < 0.0) return -1;
     if (cfg->inner_diameter_m >= cfg->outer_diameter_m - 2.0 * cfg->tooth_length_m) return -1;
     if (cfg->thickness_m <= 0.0 || cfg->tooth_length_m <= 0.0) return -1;
-    if (cfg->n_teeth < 2 || cfg->n_missing < 0 || cfg->n_missing >= cfg->n_teeth) return -1;
+    if (cfg->n_teeth < 1 || cfg->n_missing < 0 || cfg->n_missing >= cfg->n_teeth) return -1;
     if (cfg->tooth_width_frac <= 0.05 || cfg->tooth_width_frac >= 0.95) return -1;
     if (cfg->airgap_m <= 1e-5 || cfg->airgap_ref_m <= 1e-5) return -1;
 

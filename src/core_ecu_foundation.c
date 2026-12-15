@@ -17,8 +17,11 @@ void core_ecu_init_default(EcuFoundationState *st) {
     c->adc_alpha        = 0.25;
     c->wdt_timeout_s    = 0.050;
     c->dtc_confirm_cnt  = 5;
-    c->cmp_ref_rise_deg = -1.0;
-    c->cmp_corr_tol_deg = 10.0;
+    c->cmp_ref_rise_deg    = -1.0;
+    c->cmp_corr_tol_deg    = 10.0;
+    c->oil_min_diag_pa     = 75000.0;
+    c->t_overheat_diag_K   = 383.15;
+    c->p_overboost_diag_pa = 235000.0;
 
     for (int i = 0; i < ECU_ADC_CHANNELS; i++) {
         st->adc[i].v_min_V  = 0.15;
@@ -201,18 +204,21 @@ static void ecu_run_diag_10ms(EcuFoundationState *st, const EcuSocketIn *in) {
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_OIL) {
+        double oil_min = (st->cfg.oil_min_diag_pa > 0.0) ? st->cfg.oil_min_diag_pa : 75000.0;
         int oil_low = (st->sync.mode == ECU_SYNC_FULL_720 && st->sync.rpm > 450.0 &&
-                       st->diag.run_time_s >= 0.50 && in->p_oil_pa < 75000.0) ? 1 : 0;
+                       st->diag.run_time_s >= 0.50 && in->p_oil_pa < oil_min) ? 1 : 0;
         ecu_update_dtc(st, DTC_OIL_PRESS_LOW, oil_low, 1);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_OVERHEAT) {
-        int clt_hot = (!st->adc[ECU_ADC_CLT].fault_range && in->T_clt_K >= 383.15) ? 1 : 0;
+        double t_ov = (st->cfg.t_overheat_diag_K > 250.0) ? st->cfg.t_overheat_diag_K : 383.15;
+        int clt_hot = (!st->adc[ECU_ADC_CLT].fault_range && in->T_clt_K >= t_ov) ? 1 : 0;
         ecu_update_dtc(st, DTC_CLT_OVERTEMP, clt_hot, 1);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_BOOST) {
-        int overboost = (st->sync.rpm > 1200.0 && in->p_boost_pa > 235000.0) ? 1 : 0;
+        double p_ob = (st->cfg.p_overboost_diag_pa > 1.0e5) ? st->cfg.p_overboost_diag_pa : 235000.0;
+        int overboost = (st->sync.rpm > 1200.0 && in->p_boost_pa > p_ob) ? 1 : 0;
         ecu_update_dtc(st, DTC_OVERBOOST, overboost, 1);
     }
 

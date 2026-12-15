@@ -1,0 +1,500 @@
+{
+  "schemaVersion": "hmtech.engine_spec.v1.1",
+  "engineId": "i4_20l_ci_crdi",
+  "name": "2.0L I4 DOHC CRDI Diesel (16V)",
+  "description": "OEM reference 2.0L inline-4 turbocharged common-rail direct-injection diesel engine, 17.5:1 CR, 1600 bar rail, DPF equipped.",
+  "units": "SI",
+  "layout": {
+    "layoutType": "I4",
+    "nCylinders": 4,
+    "nPins": 4,
+    "nStrokes": 4,
+    "borePitchM": 0.095,
+    "cylinders": [
+      {
+        "cylIndex": 0,
+        "pinId": 0,
+        "bankAngleRad": 0.0,
+        "pinPhaseRad": 0.0,
+        "fireOffsetRad": 0.0,
+        "zPosM": -0.1425
+      },
+      {
+        "cylIndex": 1,
+        "pinId": 1,
+        "bankAngleRad": 0.0,
+        "pinPhaseRad": 3.141592653589793,
+        "fireOffsetRad": 9.42477796076938,
+        "zPosM": -0.0475
+      },
+      {
+        "cylIndex": 2,
+        "pinId": 2,
+        "bankAngleRad": 0.0,
+        "pinPhaseRad": 3.141592653589793,
+        "fireOffsetRad": 3.141592653589793,
+        "zPosM": 0.0475
+      },
+      {
+        "cylIndex": 3,
+        "pinId": 3,
+        "bankAngleRad": 0.0,
+        "pinPhaseRad": 0.0,
+        "fireOffsetRad": 6.283185307179586,
+        "zPosM": 0.1425
+      }
+    ],
+    "counterweights": []
+  },
+  "crankConrodPiston": {
+    "boreM": 0.086,
+    "strokeM": 0.086,
+    "conrodLengthM": 0.143,
+    "wristPinOffsetM": 0.001,
+    "compressionRatio": 17.5,
+    "pistonMassKg": 0.44,
+    "rodMassKg": 0.62,
+    "rodComRatio": 0.3,
+    "crankInertiaKgM2": 0.082,
+    "pistonSkirtColdDiamM": 0.08585,
+    "pistonCtePerK": 2e-05,
+    "ringEndGapM": 0.00032,
+    "ringTensionN": 22.0,
+    "journals": {
+      "dMainM": 0.058,
+      "lMainM": 0.025,
+      "cMainM": 2.8e-05,
+      "dRodM": 0.05,
+      "lRodM": 0.023,
+      "cRodM": 2.8e-05
+    },
+    "flywheel": {
+      "outerDiamM": 0.295,
+      "massKg": 11.2,
+      "inertiaKgM2": 0.165,
+      "ringGearTeeth": 132
+    }
+  },
+  "valvetrain": {
+    "arch": "DOHC",
+    "follower": "ROLLER",
+    "lsaDeg": 108.0,
+    "cantAngleDeg": 0.0,
+    "intakeValveCount": 2,
+    "exhaustValveCount": 2,
+    "intakeValveDiamM": 0.031,
+    "exhaustValveDiamM": 0.027,
+    "valveDischargeCoeff": 0.55,
+    "springPreloadN": 310.0,
+    "springRateNm": 46000.0,
+    "effectiveMassKg": 0.11,
+    "recessClearanceM": 0.0018,
+    "intakeLobe": {
+      "baseCircleRadiusM": 0.016,
+      "lobeLiftM": 0.0094,
+      "openCrankDeg": 355.0,
+      "durCrankDeg": 212.0,
+      "vvtPhaseDeg": 0.0,
+      "rockerRatio": 1.0
+    },
+    "exhaustLobe": {
+      "baseCircleRadiusM": 0.016,
+      "lobeLiftM": 0.0092,
+      "openCrankDeg": 140.0,
+      "durCrankDeg": 215.0,
+      "vvtPhaseDeg": 0.0,
+      "rockerRatio": 1.0
+    },
+    "timingDrive": {
+      "driveType": "BELT",
+      "zCrank": 22,
+      "zCam": 44,
+      "kDriveNmRad": 2800.0,
+      "cDriveNmsRad": 1.6,
+      "jCamKgM2": 0.0034,
+      "backlashRad": 0.0
+    }
+  },
+  "gasPath1D": {
+    "enable1dEuler": true,
+    "throttleType": "DIESEL_NONE",
+    "idleSysType": "NONE_ETC",
+    "throttleDiamM": 0.06,
+    "throttleCd": 0.8,
+    "intakePlenumVolM3": 0.0035,
+    "exhaustPlenumVolM3": 0.0022,
+    "cflTarget": 0.8,
+    "maxSubsteps": 64,
+    "intakeRunner": {
+      "lengthM": 0.35,
+      "diamM": 0.044,
+      "nCells": 6,
+      "roughnessM": 0.0,
+      "wallTempK": 330.0,
+      "enableFriction": true,
+      "enableWallHt": false
+    },
+    "exhaustRunner": {
+      "lengthM": 0.45,
+      "diamM": 0.04,
+      "nCells": 6,
+      "roughnessM": 0.0,
+      "wallTempK": 620.0,
+      "enableFriction": true,
+      "enableWallHt": true
+    }
+  },
+  "combustionAndFuel": {
+    "fuelMode": "CRDI_DIESEL",
+    "fuelKind": "DIESEL",
+    "thermoModel": "VARIABLE_CV_AIR",
+    "htModel": "WOSCHNI",
+    "idModel": "ARRHENIUS",
+    "afrStoich": 14.5,
+    "lhvJKg": 42800000.0,
+    "ron": 0.0,
+    "fuelDensityKgM3": 835.0,
+    "bulkModulusPa": 1600000000.0,
+    "pInjMinPa": 25000000.0,
+    "pInjMaxPa": 180000000.0,
+    "pRailRefPa": 120000000.0,
+    "injFlowRefKgS": 0.025,
+    "railVolM3": 3.5e-05,
+    "tauRailS": 0.028,
+    "wallWettingX": 0.0,
+    "wallWettingTauS": 0.25,
+    "wiebeA": 5.0,
+    "wiebeM": 2.0,
+    "siIgnDelayDeg": 4.0,
+    "siBurnDurDeg": 42.0,
+    "ciPremixDurDeg": 12.0,
+    "ciDiffDurDeg": 45.0,
+    "ciDiffM": 1.0,
+    "combEff": 0.95,
+    "phiSmokeLimit": 0.8,
+    "phiRichClamp": 1.25,
+    "hasDpf": true
+  },
+  "turboWastegate": {
+    "enabled": true,
+    "jTurboKgM2": 2.4e-05,
+    "aTurbEffM2": 0.00031,
+    "aWgMaxM2": 0.00045,
+    "etaTurb": 0.73,
+    "etaComp": 0.74,
+    "etaIntercooler": 0.65,
+    "omegaPrRefRadS": 12000.0,
+    "omegaMaxRadS": 18500.0,
+    "prCompMax": 3.4,
+    "pWgCrackPa": 185000.0,
+    "pWgFullPa": 235000.0,
+    "pOverboostPa": 260000.0,
+    "aEgrMaxM2": 0.0002
+  },
+  "coolingAndLubrication": {
+    "blockMaterial": "CAST_IRON",
+    "headMaterial": "ALUMINUM_356",
+    "volBlockMetalM3": 0.013,
+    "volHeadMetalM3": 0.007,
+    "mInternalsKg": 38.0,
+    "coolantPumpDrive": "TIMING_BELT",
+    "thermostatCrackK": 356.15,
+    "thermostatFullK": 370.15,
+    "pCapGaugePa": 120000.0,
+    "tOverheatK": 385.15,
+    "oilGrade": "SAE_5W30",
+    "oilPumpDrive": "CRANK_DIRECT",
+    "oilReliefCrackPa": 480000.0,
+    "oilMinDiagPa": 80000.0
+  },
+  "balanceAndMounts": {
+    "balancerMode": "2X_TWIN",
+    "balancerEnabled": true,
+    "speedRatio": 2.0,
+    "mrPerWeightKgM": 0.004047111888,
+    "phaseBaseRad": -0.0,
+    "zArmM": 0.1425,
+    "mStaticKg": 142.0,
+    "cg0M": [
+      0.0,
+      0.107878,
+      0.0
+    ],
+    "inertiaPrincipalKgM2": {
+      "Ixx": 4.8993,
+      "Iyy": 4.1584,
+      "Izz": 3.5585
+    },
+    "mounts": [
+      {
+        "positionM": [
+          -0.22,
+          -0.02,
+          -0.1882
+        ],
+        "stiffnessNm": [
+          205650.0,
+          274200.0,
+          178230.0
+        ],
+        "dampingNsm": [
+          1184.155,
+          1393.123,
+          1114.498
+        ]
+      },
+      {
+        "positionM": [
+          0.22,
+          -0.02,
+          -0.1882
+        ],
+        "stiffnessNm": [
+          205650.0,
+          274200.0,
+          178230.0
+        ],
+        "dampingNsm": [
+          1184.155,
+          1393.123,
+          1114.498
+        ]
+      },
+      {
+        "positionM": [
+          -0.22,
+          -0.02,
+          0.1882
+        ],
+        "stiffnessNm": [
+          205650.0,
+          274200.0,
+          178230.0
+        ],
+        "dampingNsm": [
+          1184.155,
+          1393.123,
+          1114.498
+        ]
+      },
+      {
+        "positionM": [
+          0.22,
+          -0.02,
+          0.1882
+        ],
+        "stiffnessNm": [
+          205650.0,
+          274200.0,
+          178230.0
+        ],
+        "dampingNsm": [
+          1184.155,
+          1393.123,
+          1114.498
+        ]
+      }
+    ]
+  },
+  "electricalAndSensors": {
+    "ckpWheel": {
+      "nTeeth": 60,
+      "nMissing": 2,
+      "nExtra": 0,
+      "sensorType": "VR",
+      "tdcOffsetDeg": 114.0,
+      "airgapM": 0.001,
+      "outerDiamM": 0.15
+    },
+    "cmpWheel": {
+      "nTeeth": 2,
+      "nMissing": 1,
+      "sensorType": "HALL",
+      "refRiseDeg": 657.0,
+      "corrTolDeg": 10.0
+    },
+    "battery": {
+      "nSeries": 6,
+      "nParallel": 1,
+      "cellCapacityC": 216000.0,
+      "rCellRefOhm": 0.001
+    },
+    "starter": {
+      "gearRatio": 26.0,
+      "kTNmPerA": 0.048,
+      "kEVsPerRad": 0.017,
+      "rArmatureOhm": 0.015
+    },
+    "alternator": {
+      "beltRatio": 2.5,
+      "iMaxA": 130.0,
+      "vSetRefV": 14.2
+    },
+    "harness": {
+      "gndStrapLengthM": 0.6,
+      "gndStrapAreaM2": 1.6e-05,
+      "differentialSensorPins": [
+        "CKP",
+        "CLT",
+        "KNOCK"
+      ]
+    }
+  },
+  "ecuCalibration": {
+    "rpmAxis": [
+      600.0,
+      1000.0,
+      1400.0,
+      2000.0,
+      2800.0,
+      3600.0,
+      4200.0,
+      4800.0
+    ],
+    "loadAxisPa": [
+      35000.0,
+      80000.0,
+      130000.0,
+      185000.0,
+      240000.0
+    ],
+    "veMap": [
+      [
+        0.62,
+        0.68,
+        0.74,
+        0.76,
+        0.75,
+        0.73,
+        0.7,
+        0.66
+      ],
+      [
+        0.7,
+        0.78,
+        0.84,
+        0.88,
+        0.87,
+        0.84,
+        0.8,
+        0.74
+      ],
+      [
+        0.76,
+        0.84,
+        0.9,
+        0.94,
+        0.94,
+        0.91,
+        0.86,
+        0.8
+      ],
+      [
+        0.8,
+        0.88,
+        0.94,
+        0.98,
+        0.97,
+        0.94,
+        0.89,
+        0.83
+      ],
+      [
+        0.82,
+        0.9,
+        0.96,
+        1.0,
+        0.99,
+        0.95,
+        0.9,
+        0.84
+      ]
+    ],
+    "ignAdvMapDeg": [
+      [
+        4.0,
+        6.0,
+        8.0,
+        11.0,
+        14.0,
+        17.0,
+        19.0,
+        20.0
+      ],
+      [
+        3.5,
+        5.5,
+        7.5,
+        10.5,
+        13.5,
+        16.5,
+        18.5,
+        19.5
+      ],
+      [
+        3.0,
+        5.0,
+        7.0,
+        10.0,
+        13.0,
+        15.5,
+        17.5,
+        18.5
+      ],
+      [
+        2.5,
+        4.5,
+        6.5,
+        9.5,
+        12.0,
+        14.5,
+        16.5,
+        17.5
+      ],
+      [
+        2.0,
+        4.0,
+        6.0,
+        8.5,
+        11.0,
+        13.5,
+        15.5,
+        16.5
+      ]
+    ],
+    "vbatAxisV": [
+      8.0,
+      10.0,
+      12.0,
+      14.0,
+      16.0
+    ],
+    "dwellTableS": [
+      0.002,
+      0.002,
+      0.002,
+      0.002,
+      0.002
+    ],
+    "injDeadTableS": [
+      0.0012,
+      0.0009,
+      0.0007,
+      0.00055,
+      0.00045
+    ],
+    "idleRpmWarm": 750.0,
+    "idleRpmCold": 980.0,
+    "rpmRevLimit": 4600.0,
+    "rpmRevHyst": 150.0,
+    "pBoostTargetMaxPa": 225000.0,
+    "pRailTargetMinPa": 35000000.0,
+    "pRailTargetMaxPa": 160000000.0,
+    "limpLimits": {
+      "rpmLimit": 2400.0,
+      "etcMax": 0.3,
+      "boostMaxPa": 115000.0,
+      "railMaxPa": 60000000.0
+    }
+  }
+}

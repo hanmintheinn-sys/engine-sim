@@ -8,9 +8,13 @@
  * (Pa, K, V, s, kg, kg/s, m^3, rad/s, deg) | Zero-Malloc C99
  * ============================================================================ */
 
-#define ECUC_RPM_BINS   6
-#define ECUC_LOAD_BINS  5
-#define ECUC_VBAT_BINS  5
+#define ECUC_MAX_RPM_BINS   16
+#define ECUC_MAX_LOAD_BINS  16
+#define ECUC_MAX_VBAT_BINS  8
+
+#define ECUC_RPM_BINS       6
+#define ECUC_LOAD_BINS      5
+#define ECUC_VBAT_BINS      5
 
 typedef enum {
     ECUC_ENG_SI_GASOLINE = 0,
@@ -20,6 +24,10 @@ typedef enum {
 typedef struct {
     EcuCtrlEngineType eng_type;
     int32_t           n_cyl;
+    int32_t           n_rpm_bins;
+    int32_t           n_load_bins;
+    int32_t           n_vbat_bins;
+    int32_t           _pad_bins;
 
     /* Engine & injector calibration (SI) */
     double  V_cyl_disp_m3;        /* m^3, single-cylinder displacement        */
@@ -27,16 +35,16 @@ typedef struct {
     double  inj_flow_ref_kgs;     /* kg/s, injector flow at p_rail_ref_pa     */
     double  p_rail_ref_pa;        /* Pa, reference rail pressure for flow     */
 
-    /* 2D Lookup Axes & Maps */
-    double  rpm_axis[ECUC_RPM_BINS];
-    double  load_axis_pa[ECUC_LOAD_BINS];
-    double  ve_map[ECUC_LOAD_BINS][ECUC_RPM_BINS];      /* -, [0..1.3]       */
-    double  ign_adv_map[ECUC_LOAD_BINS][ECUC_RPM_BINS]; /* deg BTDC          */
+    /* 2D Lookup Axes & Maps (variable active bins up to 16x16) */
+    double  rpm_axis[ECUC_MAX_RPM_BINS];
+    double  load_axis_pa[ECUC_MAX_LOAD_BINS];
+    double  ve_map[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS];      /* -, [0..1.5] */
+    double  ign_adv_map[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS]; /* deg BTDC    */
 
-    /* 1D Battery Voltage Tables (Dwell & Injector Dead-Time) */
-    double  vbat_axis_V[ECUC_VBAT_BINS];
-    double  dwell_table_s[ECUC_VBAT_BINS];              /* s                 */
-    double  inj_dead_table_s[ECUC_VBAT_BINS];           /* s                 */
+    /* 1D Battery Voltage Tables (Dwell & Injector Dead-Time, up to 8 bins) */
+    double  vbat_axis_V[ECUC_MAX_VBAT_BINS];
+    double  dwell_table_s[ECUC_MAX_VBAT_BINS];              /* s                 */
+    double  inj_dead_table_s[ECUC_MAX_VBAT_BINS];           /* s                 */
 
     /* Knock control */
     double  knock_retard_step_deg;/* deg, retard step on knock event          */
@@ -138,9 +146,14 @@ typedef struct {
 } EcuCtrlState;
 
 void   core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type);
+int    core_ecuc_validate_cfg(const EcuCtrlCfg *cfg);
 double core_ecuc_lookup_1d(const double *ax, const double *tbl, int n, double x);
+double core_ecuc_lookup_2d_n(const double *ax_y, int n_y,
+                             const double *ax_x, int n_x,
+                             const double tbl[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS],
+                             double y, double x);
 double core_ecuc_lookup_2d(const double *ax_y, const double *ax_x,
-                           const double tbl[ECUC_LOAD_BINS][ECUC_RPM_BINS],
+                           const double tbl[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS],
                            double y, double x);
 void   core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s);
 

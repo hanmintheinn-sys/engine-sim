@@ -1,27 +1,28 @@
-# HM TECH — Architecture Assessment (M1 Verified Baseline, Proposal v1.1)
+# HM TECH — Architecture Assessment (M2 Verified Baseline, Proposal v1.1)
 
 **Assessment Date**: 2026-12-15  
-**Current Branch**: `arch-m1-verification` (from `b2cc3dc` + verified M1 closure changes)  
+**Current Branch**: `arch-m2-engine-spec` (from M1 `937868b` + verified M2 closure changes)  
 **Cross-References**: [ARCHITECTURE_GAP_ANALYSIS.md](ARCHITECTURE_GAP_ANALYSIS.md) · [MIGRATION_ROADMAP.md](MIGRATION_ROADMAP.md) · [PHYSICS_STATE_CONTRACT.md](PHYSICS_STATE_CONTRACT.md) · [ENGINE_SPEC_SCHEMA.json](ENGINE_SPEC_SCHEMA.json) · [GEOMETRY_REGISTRY_SCHEMA.json](GEOMETRY_REGISTRY_SCHEMA.json) · [DECISION_REQUESTS/](DECISION_REQUESTS/)
 
 ---
 
-## 1. Repository & Artifact Inventory (Measured M1 Baseline)
+## 1. Repository & Artifact Inventory (Measured M2 Baseline)
 
 | Category | Measured Count / Size | Details & Exact References |
 |---|---|---|
-| C99 Source Modules (`src/*.c`, `src/*/*.c`) | `41` files (`17,309` lines) | `38` in `Makefile:15-52` (`CORE_SRCS`), `+1` `src/wasm_bridge.c` (`WASM_SRCS`), `+1` `src/native_ws_server.c` (`SERVER_BIN`), `+1` `src/actuator/actuator_core.c` (`ACTUATOR_OBJ` in `Makefile:112, 342`; excluded from `CORE_SRCS`/`WASM_SRCS`) |
-| C99 Headers (`src/*.h`, `src/*/*.h`) | `40` files (`4,335` lines) | Core physics, orchestrator, SIL registry/faults, sensor & actuator headers |
-| Web / Host JS & HTML (`web/*.js`, `web/*.html`) | `9` files (`8,565` lines) | `app.js` (`3,670`), `index.html` (`1,377`), `glb_rig_adapter.js` (`927`), `phase5c_bench.html` (`666`), `ws_bridge.js` (`551`), `geom_physics_mapper.js` (`531`), `glb_node_mapper_ui.js` (`315`), `glb_loader.js` (`276`), `audio_worklet.js` (`252`) |
+| C99 Source Modules (`src/*.c`, `src/*/*.c`) | `42` files (`18,781` lines) | `39` in `Makefile` (`CORE_SRCS` incl. `src/core_engine_profile.c`), `+1` `src/wasm_bridge.c`, `+1` `src/native_ws_server.c`, `+1` `src/actuator/actuator_core.c` (`ACTUATOR_OBJ`; excluded from `CORE_SRCS`/`WASM_SRCS`) |
+| C99 Headers (`src/*.h`, `src/*/*.h`) | `41` files (`4,740` lines) | Core physics, orchestrator, `src/core_engine_profile.h` (`7,472 B` `EngineProfilePOD` ABI), SIL registry/faults (`FAULT_MAX_CYL = 16`), sensor & actuator headers |
+| Canonical Profiles (`profiles/*.json`) | `4` files (`1,975` lines) | `i4_20l_si_turbo.json`, `i4_20l_ci_crdi.json`, `v6_30l_si_na.json`, `single_05l_si.json` (`hmtech.engine_spec.v1.1`, `SI` units) |
+| Web / Host JS & HTML (`web/*.js`, `web/*.html`) | `10` files (`10,359` lines) | `app.js` (`3,843`), `engine_spec_loader.js` (`1,488`), `index.html` (`1,434`), `glb_rig_adapter.js` (`927`), `phase5c_bench.html` (`666`), `ws_bridge.js` (`627`), `geom_physics_mapper.js` (`531`), `glb_node_mapper_ui.js` (`315`), `glb_loader.js` (`276`), `audio_worklet.js` (`252`) |
 | Offline Asset Tooling (`tools/*.py`) | `1` file (`281` lines) | `tools/gen_test_engine_glb.py` + `web/assets/test_{i4,v6,v8}_autocad_zup_mm.glb` and `*_rig_manifest.json` |
-| Test Files (`tests/*`) | `42` files (`11,103` lines) | **`42` wired** in `Makefile` (`10` core C suites + `26` `test_m1_units` C suites + `6` `.mjs` suites incl. `test_audio_3b.mjs` via `test_audio`/`test_m1_all`); **`0` unwired C suites** (`0` unwired files in `tests/`) |
-| Built Binaries & Static Arenas | — | `build/engine_ws_server` (`299,344 B`), `web/engine_core.wasm` (`233,996 B`), `web/engine_core.mjs` (`14,537 B`); WS static arena `HEAP_BYTES = 262,144 B` (`web/ws_bridge.js:21`), `WS_TX_BUF_CAP = 131,072 B` / `WS_RX_BUF_CAP = 8,192 B` (`src/native_ws_server.c:151-152`) |
-| Bridge Parity & Protocol (`verify_phase3_5c.py`) | `100%` parity | `EMSCRIPTEN_KEEPALIVE = 140` (`138` regex matches), `ws_methods = 141`, `app_calls = 95` (`missing = 0`), `bench_calls = 49` (`missing = 0`), `SIM5_fixed = 1936 B`, `CMD_opcodes = 21`, `DTC_slots = 18`, `CL_FAULT = 24` |
+| Test Files (`tests/*`) | `44` files (`11,744` lines) | **`44` wired** in `Makefile` (`11` core/M2 C suites + `26` `test_m1_units` C suites + `7` `.mjs` suites incl. `test_m2_spec_pipeline.mjs` & `test_audio_3b.mjs`); **`0` unwired C suites** (`0` unwired files in `tests/`) |
+| Built Binaries & Static Arenas | — | `build/engine_ws_server` (`300,384 B`), `web/engine_core.wasm` (`259,596 B`), `web/engine_core.mjs` (`15,007 B`); WS static arena `HEAP_BYTES = 262,144 B` (`OFF_PROFILE_POD = 222,272`, `7,472 B`), `WS_TX_BUF_CAP = 131,072 B` / `WS_RX_BUF_CAP = 16,384 B` |
+| Bridge Parity & Protocol (`verify_phase3_5c.py`) | `100%` parity | `wasm_exports = 144`, `ws_methods = 149`, `app_calls = 101` (`missing = 0`), `bench_calls = 49` (`missing = 0`), `SIM5_fixed = 1936 B`, `CMD_opcodes = 22` (`CMD_CL_APPLY_PROFILE = 22`), `DTC_slots = 18`, `CL_FAULT = 24` |
 
-### Fresh Verification Gates Executed (`make test_m1_all` on `arch-m1-verification`)
-All `42` wired test files and both static/doc audits exited `0` under `make test_m1_all`:
+### Fresh Verification Gates Executed (`make test_m1_all` / `make test_m2_all` on `arch-m2-engine-spec`)
+All `44` wired test files and both static/doc audits verified under `make test_m1_all` / `make test_m2`:
 - `make audit`: Zero-malloc audit `PASS` (`0` occurrences across `src/core_*`, `src/sim_orchestrator.*`, `src/wasm_bridge.c`, `src/native_ws_server.c`, `src/sil_*`, `src/sensor/*`, `src/actuator/*`), Determinism flag audit `PASS` (`-O2 -std=c99 -fno-fast-math -ffp-contract=off`).
-- `python3 verification/verify_phase3_5c.py`: `PASS` (`wasm_exports=138`, `ws_methods=141`, `app_calls=95 (missing=0)`, `bench_calls=49 (missing=0)`, `SIM5_fixed=1936B`, `CMD_opcodes=21`, `DTC_slots=18`, `CL_FAULT=24`).
+- `python3 verification/verify_phase3_5c.py`: `PASS` (`wasm_exports=144`, `ws_methods=149`, `app_calls=101 (missing=0)`, `bench_calls=49 (missing=0)`, `SIM5_fixed=1936B`, `CMD_opcodes=22`, `DTC_slots=18`, `CL_FAULT=24`).
 - C99 Core Verification Suites:
   - `test_p_series` (`P1`, `P1b`, `P2`, `P3a`, `P3b`, `P4a`, `P4b`, `P5`): **8/8 PASS**
   - `test_t_series` (`T1a`..`T5e`): **16/16 PASS**
@@ -48,11 +49,15 @@ All `42` wired test files and both static/doc audits exited `0` under `make test
   - `make test_wave`: `PASS` (`W1..W4`, 6-cell 1D runner waves, `9.35 us/frame` hot path)
   - `make test_audio` (`tests/test_audio_3b.mjs`): `PASS` (`A3B-1=PASS` Safe-Boot silence `max_abs=0.0e+0`, `A3B-2=PASS`, `A3B-3=PASS`; `I4`/`V8` across `FAST_MVEM` & `COUPLED_0D_1D`)
 
+- M2 Verification Gates (`make test_m2`):
+  - `make test_m2_c` (`tests/test_m2_engine_spec.c`): **3/3 PASS** (`M2-1` `size=7472B rejects=7 memcmp=0`, `M2-2` `16x16` bilinear + `FAULT_MAX_CYL=16` `nCyl=16`, `M2-3` SI_I4 `Ppk=62.6bar` vs CI_I4 `Ppk=94.9bar` vs V6_NA `2.97L` `memcmp=(0,0,0)`).
+  - `node tests/test_m2_spec_pipeline.mjs /tmp/engine_ws_server`: **4/4 PASS** (`M2-E2E-1` `220` POD fields C99==JS `7472B`, `M2-E2E-2` `4/4` canonical profiles + `6/6` invalid rejections without clamping, `M2-E2E-3` WASM profile load/fire/atomic preserve, `M2-E2E-4` Native WS HTTP `/profiles` + `CMD_CL_APPLY_PROFILE=22` + `HMPA` Ack + atomic preserve).
+
 ### Decision Requests Sign-Off Status (`DR-001`..`DR-006`)
 | ID | Decision Topic | Status | Execution Disposition |
 |---|---|---|---|
-| [DR-001](DECISION_REQUESTS/DR-001_dual_orchestrator_canonical_path.md) | Canonical Runtime Orchestrator (`SimClosedLoop`) | `[APPROVED — Option A (2026-12-15)]` | Queued for M1–M3 (`SimState` retained frozen for legacy gates) |
-| [DR-002](DECISION_REQUESTS/DR-002_engine_spec_host_to_c99_abi.md) | Host-to-C99 Universal Engine Spec ABI | `[APPROVED — Option A (2026-12-15)]` | Queued for M2 |
+| [DR-001](DECISION_REQUESTS/DR-001_dual_orchestrator_canonical_path.md) | Canonical Runtime Orchestrator (`SimClosedLoop`) | `[APPROVED — Option A (2026-12-15)]` | Queued for M3 (`SimState` retained frozen for legacy gates) |
+| [DR-002](DECISION_REQUESTS/DR-002_engine_spec_host_to_c99_abi.md) | Host-to-C99 Universal Engine Spec ABI | `[APPROVED — Option A (2026-12-15)]` | **CLOSED in M2** (`EngineProfilePOD` `7472 B`, `engine_spec_loader.js`, `sim_cl_apply_profile_ex`) |
 | [DR-003](DECISION_REQUESTS/DR-003_coordinate_frame_authority.md) | Coordinate Frame Authority & Geometry Registry | `[APPROVED — Option A (2026-12-15)]` | Queued for M4–M7 |
 | [DR-004](DECISION_REQUESTS/DR-004_snapshot_interpolation_and_sim5_v2.md) | Timestamped `SIM5` v2, Wrap-Safe Interp & Replay | `[APPROVED — Option A (2026-12-15)]` | Queued for M3, M8 |
 | [DR-005](DECISION_REQUESTS/DR-005_ecu_signal_purity_and_hil_boundary.md) | Layer 4 ECU Signal Purity & HIL Boundary | `[APPROVED — Option A (2026-12-15)]` | Queued for M3, M10 |
@@ -71,13 +76,12 @@ All `42` wired test files and both static/doc audits exited `0` under `make test
 - **Structural Issues (M2–M8)**: Dual orchestrator split (`SimState` frozen as legacy verification harness while `SimClosedLoop` is promoted canonical path under approved `DR-001`); hardcoded `clk.tick % 2ULL == 0ULL` for 1D runners (`src/sim_orchestrator.c:2968`); no `SimEvent` transition queue or deterministic command-replay recorder (`DR-004`).
 
 ### Layer 2: Universal Engine Configuration
-- **Modules**: `src/core_kin.{c,h}` (`EngineLayout`, `CrankConfig`, `CrankEditableCfg`), `src/core_valve_kin.{c,h}` (`ValvetrainParams`, `ValvetrainEditableCfg`), `src/core_ecu.h` (`EcuFuelMode`), `src/core_ecu_control.{c,h}` (`EcuCtrlEngineType`, `EcuCtrlCfg`), `src/sil_faults.h`.
-- **Verified Strengths**: `test_mech_5a` (`M5A-1..3`) wired and passing in `make test_m1_units` alongside `U4A-1/2` (`1CYL..V8`, `6` fuel modes).
-- **Structural Issues (M2, `DR-002` Approved Option A)**:
-  - No Host JSON parser, `ENGINE_SPEC_SCHEMA.json` validator, or `EngineProfilePOD` staging ABI exists (`MISSING`).
-  - Geometry, runners, maps, and block/head masses are hardcoded in `sim_init()` (`src/sim_orchestrator.c:392-430`), `sim_cl_reset()` (`2706-2820`), `cl_init_1d_runners()` (`2002-2020`), `core_ecuc_init()` (`src/core_ecu_control.c:76-156`), and `core_bh_init()` (`src/core_block_head.c:78-100`).
-  - Capacity mismatch: `KIN_MAX_CYL = 16` (`src/core_kin.h:11`) vs `FAULT_MAX_CYL = 8` (`src/sil_faults.h:7`); map size mismatch: `ECU_TBL_N = 16` (`src/core_ecu.h:11`) vs `ECUC_RPM_BINS = 6, ECUC_LOAD_BINS = 5` (`src/core_ecu_control.h:11-12`).
-  - Silent clamping/fallback in init paths (`src/core_combustion.c:43-45`, `src/sim_orchestrator.c:2675`).
+- **Modules**: `src/core_engine_profile.{c,h}` (`7,472 B` `EngineProfilePOD` ABI, `core_profile_validate`, `core_profile_init_builtin`), `web/engine_spec_loader.js`, `profiles/*.json`, `src/core_kin.{c,h}`, `src/core_valve_kin.{c,h}`, `src/core_ecu.h`, `src/core_ecu_control.{c,h}` (`ECUC_MAX_RPM_BINS = 16`, `ECUC_MAX_LOAD_BINS = 16`), `src/sil_faults.h` (`FAULT_MAX_CYL = 16`).
+- **Verified Closures (M2, `DR-002` Closed)**:
+  - Host JSON schema validator & canonical SHA-256 lowerer (`web/engine_spec_loader.js`) + 4 reference profiles (`profiles/*.json`) + atomic `sim_cl_apply_profile_ex()` (`src/sim_orchestrator.c`) wired end-to-end through WASM and Native WS (`make test_m2` PASS).
+  - Strict validation without silent clamping in both JS (`EngineSpecValidationError`) and C99 (`SIM_ERR_CONFIG`), preserving running simulation state atomically on error (`memcmp = 0`).
+  - Capacity aligned to `16` cylinders (`FAULT_MAX_CYL = 16`) and `16x16` variable-axis ECU lookup tables while preserving `6x5` default SI/CRDI parity bit-exact.
+  - Valve count (`n_in_valves`, `n_ex_valves`), valve diameters (`d_in_valve_m`, `d_ex_valve_m`), 1D runners, turbo, cooling/lube, balancer, mounts, and trigger wheels driven directly from active `EngineProfilePOD` inside `SimClosedLoop`.
 
 ### Layer 3: Universal Physics Core
 - **Modules (all compiled in `Makefile:15-52` `CORE_SRCS`)**:
@@ -89,7 +93,7 @@ All `42` wired test files and both static/doc audits exited `0` under `make test
   - Exact vector crankpin summation (`K3`), multi-layout `1CYL..V8` + 6 fuel systems (`U4A-1/2` PASS in `SimState`), 1x/2x balancer + dynamic CG + 6-DOF mounts (`B1..B5` PASS).
   - **DR-006 Closed (Single Mount Authority)**: `core_balance_mount` is now the sole authoritative 6-DOF mount solver (`cl->block_head.cfg.mount_external = 1` at `src/sim_orchestrator.c:2785`, `cl->pulley.cfg.mount_external = 1` at `src/sim_orchestrator.c:2713`, `in_bh.F_shaking_N = 0.0` at `2591`, `core_pulley_step(..., 0.0, dt_fast)` at `1609`, guarded in `src/core_block_head.c:146-157` and `src/core_pulley_damper.c:95-108`). Verified by `M1-1` (`bh_y=0.0e+00`, `pul_y=0.0e+00`, `vib=10.89->37.75m/s2`).
   - **Newly Verified M1 Capabilities**: `26/26` `make test_m1_units` suites (`0` unwired C suites); `M1-2` `DYNO_SPEED_HOLD` (`w=222.35/220.00rad/s`, `tau=218.3Nm`, `P=48.5kW`, `memcmp=0`) and `M1-3` `DYNO_VEHICLE_ROAD` (`v=33.0m/s`, `Flat=50.1Nm` vs `Hill=113.8Nm`, `memcmp=0`) verified in `SimClosedLoop` + `test_env_clock` (`EC-3`); `M1-4` 2-stroke path boundary (`FMEP_2/4=2.00`, `rev=43.8`, `spk/rev=0.503` at `720-deg` boundary, `memcmp=0`, zero NaNs).
-- **Remaining Gaps (M2–M9)**: `SimClosedLoop` uses air-only `core_combustion.c:14-16,155-158` (`cb_cv`, `CB_R_GAS = 287.058`, 2 fuels) instead of `core_thermo` 9-species NASA-7 + 6 `EcuFuelMode` (`DR-001` M3); `cl_step_fast()` hardcodes 2 valves `0.032/0.028 m` (`src/sim_orchestrator.c:1645-1646`, `DR-002` M2); `DYNO_SPEED_HOLD`/`DYNO_VEHICLE_ROAD` host/UI wiring and multi-mass torsional ODE remain `MISSING` for M9; full `360-deg` 2-stroke `SimClosedLoop`/ECU cycle remains unsupported beyond M1 boundary verification.
+- **Remaining Gaps (M3–M9)**: `SimClosedLoop` uses air-only `core_combustion.c:14-16,155-158` (`cb_cv`, `CB_R_GAS = 287.058`, 2 fuels) instead of `core_thermo` 9-species NASA-7 + 6 `EcuFuelMode` (`DR-001` M3); `DYNO_SPEED_HOLD`/`DYNO_VEHICLE_ROAD` host/UI wiring and multi-mass torsional ODE remain `MISSING` for M9; full `360-deg` 2-stroke `SimClosedLoop`/ECU cycle remains unsupported beyond M1 boundary verification.
 
 ### Layer 4: Virtual Electronic System
 - **Modules**: `core_trigger_wheel.{c,h}`, `core_elec_signal.{c,h}`, `core_ignition.{c,h}`, `core_harness.{c,h}`, `core_ecu_foundation.{c,h}`, `core_ecu_control.{c,h}`, `core_ecu.{c,h}`, `sil_bus.{c,h}`, `sil_registry.{c,h}`, `sil_faults.{c,h}`, `sensor/sensor_core.{c,h}`, `actuator/actuator_core.{c,h}` (wired in `M1_UNIT_BINS` for `test_actuator_4c`; excluded from `CORE_SRCS`/`WASM_SRCS`).
@@ -115,7 +119,7 @@ All `42` wired test files and both static/doc audits exited `0` under `make test
 ### Layer 7: Presentation & Integration
 - **Modules**: `web/index.html`, `web/app.js`, `web/phase5c_bench.html`, `web/audio_worklet.js`.
 - **Verified Strengths**: Offline WebGL/GLB viewer, 20 kHz 8-ch oscilloscope, 17-DTC OBD-II + Mode `$02` freeze-frame, fault/pin-swap bench, WS/WASM parity (`test_server`, `test_ws_b`, `verify_phase3_5c.py` PASS), `test_audio_3b.mjs` (`A3B-1..3` PASS via `make test_audio`), and `selWave` DOM scope fix (`web/app.js:3559, 3646`).
-- **Gaps**: Fixed HTML `<select>` layout/fuel dropdowns (`web/index.html:1047, 1062`), no JSON Engine Spec upload UI (M2), no telemetry recorder/replay UI (M8), no headless browser DOM E2E test (`NOT VERIFIED`), no HIL gateway (`MISSING`, M10).
+- **Gaps**: Fixed HTML `<select>` layout/fuel presets retained for legacy fallback alongside new Engine Spec Profile selector + `.json` upload UI (`web/index.html`, `web/app.js`); no telemetry recorder/replay UI (M8), no headless browser DOM E2E test (`NOT VERIFIED`), no HIL gateway (`MISSING`, M10).
 
 ---
 
@@ -128,8 +132,7 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 | **L1** Infrastructure | Integer `MasterClock` (`50 us / 1 ms / 10 ms`) & `SimClSocketBus` | `IMPLEMENTED` | `src/core_env_clock.h:12-38`, `src/sim_orchestrator.c:2956-3038`; `test_5c`, `test_ws_a`, `test_env_clock` (`EC-1`) PASS |
 | **L1** Infrastructure | Single canonical orchestrator & configurable 1D divider | `PARTIALLY IMPLEMENTED` | `DR-001` Option A approved; dual `SimState`/`SimClosedLoop` (`wasm_bridge.c:15-38`), `clk.tick % 2ULL` (`sim_orchestrator.c:2968`) |
 | **L1 / M8** Replay | `SimEvent` transition queue & deterministic replay recorder | `MISSING` | Absent from `src/sim_orchestrator.h`, `src/native_ws_server.c`, `web/` (`DR-004`) |
-| **L2 / M2** Config | C99 `10` layouts (`1CYL..V8`), `6` `EcuFuelMode`, Phase 5A structs | `PARTIALLY IMPLEMENTED` | `U4A-1/2` & `test_mech_5a` (`M5A-1..3`) PASS; `CrankEditableCfg`/`ValvetrainEditableCfg` host wiring queued for M2 |
-| **L2 / M2** Config | JSON Engine Spec schema loader & Host -> `EngineProfilePOD` ABI | `MISSING` | Hardcoded C99 inits (`sim_orchestrator.c:2706-2820`); `FAULT_MAX_CYL=8` (`sil_faults.h:7`) (`DR-002`) |
+| **L2 / M2** Config | JSON Engine Spec schema loader, Host -> `EngineProfilePOD` ABI, `16x16` maps & `FAULT_MAX_CYL = 16` | `IMPLEMENTED` | `web/engine_spec_loader.js`, `src/core_engine_profile.{c,h}`, `sim_cl_apply_profile_ex`, `profiles/*.json`; `make test_m2` (`M2-1..3`, `M2-E2E-1..4`) PASS |
 | **L3 / M1** Physics | Coupled 0D NASA-7 / 1D HLLC Euler / Crank / Turbo (`SimState`) | `IMPLEMENTED` | `test_p_series` (8/8), `test_t_series` (16/16), `test_k_series` (6/6), `test_3a`, `test_4a` PASS |
 | **L3 / M1** Physics | 1x/2x balancer shafts, dynamic CG & single `core_balance_mount` 6-DOF solver | `IMPLEMENTED` | `DR-006` closed (`mount_external=1` in `block_head` & `pulley`); `test_balance_mount` (`B1..B5`) & `M1-1` (`bh_y=0.0, pul_y=0.0`) PASS |
 | **L3 / M1** Physics | Closed-loop subsystem suite & NASA-7 consolidation | `PARTIALLY IMPLEMENTED` | `test_5c`, `test_ws_a`, `26/26` `test_m1_units` PASS; `SimClosedLoop` still uses `cb_cv` (`core_combustion.c:14`) pending M3 (`DR-001`) |
@@ -139,20 +142,21 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 | **L3** Cycle Coverage | 2-stroke FMEP & `720-deg` `SimClosedLoop` boundary verification | `PARTIALLY IMPLEMENTED` | `M1-4` PASS (`FMEP_2/4=2.00`, `spk/rev=0.503`, `memcmp=0`, zero NaNs); full `360-deg` 2-stroke `SimClosedLoop` cycle `MISSING` |
 | **L4 / M3** Electronics | 6-ch ADC, `60-2`+CMP sync, `17`-DTC OBD-II, differential CLT | `IMPLEMENTED` | `core_ecu_foundation.c`, `core_harness.c`; `test_e_series`, `test_4b`, `test_ws_a`, `test_ecu_*` PASS |
 | **L4 / M3** Signal Purity | Pure electrical sensor/actuator boundary (`0` SI peeks) | `PARTIALLY IMPLEMENTED` | SI leaks in `sim_orchestrator.c:1711-1719,2508,2556-2563`; `wasm_bridge.c:895-905`; `actuator_core.c` excluded from `CORE_SRCS` (`DR-005`) |
-| **L5** Interface | WASM & Native WS `SIM5` v1 (`1936 B`, `140` exports, `21` CMDs) | `IMPLEMENTED` | `verify_phase3_5c.py`, `test_wasm`, `test_server`, `test_ws_b` PASS |
+| **L5** Interface | WASM & Native WS `SIM5` v1 (`1936 B`, `144` exports, `22` CMDs incl. `EngineProfilePOD` upload) | `IMPLEMENTED` | `verify_phase3_5c.py` (`missing=0`), `test_wasm`, `test_server`, `test_ws_b`, `test_m2` PASS |
 | **L5 / M3** Contract | `SIM5` v2 (`tick_u64`, `(prev,curr)` pose, `0..4*pi` interp, `SimEvent`) | `MISSING` | `wasm_get_n_steps()` truncates `u32`; no `StateBuffer` or `SimEvent` (`DR-004`) |
 | **L6 / M5-6** Geometry | GLB 2.0 loader, `CoordAdapter` (`det=+1`), `PhysicsPoseMapper`, wave shader | `IMPLEMENTED` | `test_geom` (`G1..G7`) & `test_wave` (`W1..W4`) PASS |
 | **L6 / M4-5** Registry | Declarative Geometry Registry & `FACTORY_OPTION_A_X_AXIAL` | `MISSING` | Regex + bbox heuristics (`glb_rig_adapter.js:20-46,650,724`); only 3 `COORD_PRESETS` (`geom_physics_mapper.js:14-36`) (`DR-003`) |
-| **L6 / M7** Unified 3D | Single read-only `PhysicsPoseMapper` (procedural + GLB) & `selWave` fix | `IMPLEMENTED` | `DR-006` closed: `web/app.js:2017-2030, 3522-3548` read C99 6-DOF mount pose (JS shake removed); `selWave` fixed (`3559, 3646`) |
-| **L7** Dashboard/UI | 3D viewer, 20 kHz scope, OBD-II Mode `$02`, SIL fault panel | `IMPLEMENTED` | `web/index.html`, `web/phase5c_bench.html`; `verify_phase3_5c.py` `missing=0` |
+| **L6 / M7** Unified 3D | Single read-only `PhysicsPoseMapper` (procedural + GLB) & `selWave` fix | `IMPLEMENTED` | `DR-006` closed: `web/app.js` reads C99 6-DOF mount pose (JS shake removed); `selWave` fixed |
+| **L7** Dashboard/UI | 3D viewer, Engine Profile selector/upload, 20 kHz scope, OBD-II Mode `$02`, SIL fault panel | `IMPLEMENTED` | `web/index.html`, `web/phase5c_bench.html`, `web/app.js`; `verify_phase3_5c.py` `missing=0` |
 | **L7** Audio | 4 kHz WebAudio exhaust synthesizer (`test_audio_3b.mjs`) | `IMPLEMENTED` | `make test_audio` / `make test_m1_all` PASS (`A3B-1..3`, `I4`/`V8` `FAST_MVEM` & `COUPLED_0D_1D`) |
-| **L7** Browser DOM | Headless browser DOM boot E2E verification | `NOT VERIFIED` | `selWave` scope bug fixed (`web/app.js:3559, 3646`), but no automated Playwright/Chromium DOM boot gate exists |
-| **L7 / M10** Validation/HIL | Spec upload/replay UI, experimental validation & external HIL gateway | `MISSING` | No telemetry recorder, no `hil_bridge`, no `verification/exp_validation/` |
+| **L7** Browser DOM | Headless browser DOM boot E2E verification | `NOT VERIFIED` | `selWave` scope bug fixed, UI profile controls wired, but no automated Playwright/Chromium DOM boot gate exists |
+| **L7 / M10** Validation/HIL | Replay UI, experimental validation & external HIL gateway | `MISSING` | No telemetry recorder, no `hil_bridge`, no `verification/exp_validation/` |
 
 **Milestone Rollup (M0–M10)**:
 - **M0** (Audit & Target Architecture): `IMPLEMENTED` (`DR-001`..`DR-006` all `[APPROVED — Option A (2026-12-15)]`).
-- **M1** (Physics Baseline & Unwired Gate Closure): `IMPLEMENTED` (`make test_m1_all` exit 0: all `42` test files wired and passing — `10` core C suites, `26/26` `test_m1_units` incl. `test_m1_coverage` `M1-1..M1-4`, and `6` `.mjs` suites incl. `test_audio_3b.mjs`; `DR-006` closed with single `core_balance_mount` authority, duplicate JS fake mount shake removed, and `selWave` fixed; headless browser DOM test remains `NOT VERIFIED`).
-- **M2–M10**: `MISSING` / queued under approved `DR-001`..`DR-005` (`MIGRATION_ROADMAP.md`).
+- **M1** (Physics Baseline & Unwired Gate Closure): `IMPLEMENTED` (`make test_m1_all`: all M1 gates passing — `10` core C suites, `26/26` `test_m1_units` incl. `test_m1_coverage` `M1-1..M1-4`, and `6` `.mjs` suites incl. `test_audio_3b.mjs`; `DR-006` closed).
+- **M2** (Universal Engine Specification — Schema -> Lowerer -> `EngineProfilePOD` ABI): `IMPLEMENTED` (`DR-002` closed: `profiles/*.json`, `web/engine_spec_loader.js`, `src/core_engine_profile.{c,h}` `7472 B` POD, `FAULT_MAX_CYL = 16`, `16x16` maps, atomic WASM & Native WS `CMD_CL_APPLY_PROFILE = 22` upload, UI selector/upload; `make test_m2` `3/3` C + `4/4` E2E PASS).
+- **M3–M10**: `MISSING` / queued under approved `DR-001`, `DR-003`..`DR-005` (`MIGRATION_ROADMAP.md`).
 
 ---
 
@@ -161,12 +165,12 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 | Rule / Invariant | Audit Result | Exact Findings & Decision Request Status |
 |---|---|---|
 | Zero `malloc`/`calloc`/`realloc`/`free` in C99 core | **PASS** | `make audit` verified `0` occurrences across `src/core_*`, `src/sim_orchestrator.*`, `src/wasm_bridge.c`, `src/native_ws_server.c`, `src/sil_*`, `src/sensor/*`, `src/actuator/*`. |
-| Strict C99 `float64` (`-fno-fast-math -ffp-contract=off`) | **PASS** | `Makefile:2,9` enforced and verified by `make audit`; zero `NaN` across all `42` wired suites (`make test_m1_all`). |
-| Signed-off Workstream A (`§4`) & B (`§5`) invariants | **PASS** | `PIPE_MIN_RUNNER_CELLS = 4`, `max_substeps = 64`, `CFL <= 0.95`, `ECU_DTC_MAX = 18` (`17` DTCs), `1936 B` `SIM5` v1, `138`/`141` symbol parity (`test_ws_a`, `test_ws_b`, `verify_phase3_5c.py`). |
-| Layer 3/6 Single Mount Authority & UI Sync (`DR-006`) | **PASS (CLOSED)** | `core_balance_mount` sole 6-DOF solver (`M1-1: bh_y=0.0, pul_y=0.0`); duplicate JS mount shake removed & `selWave` fixed (`web/app.js:2017-2030, 3559, 3646`). |
+| Strict C99 `float64` (`-fno-fast-math -ffp-contract=off`) | **PASS** | `Makefile:2,9` enforced and verified by `make audit`; zero `NaN` across all `44` wired suites (`make test_m1_all`). |
+| Signed-off Workstream A (`§4`) & B (`§5`) invariants | **PASS** | `PIPE_MIN_RUNNER_CELLS = 4`, `max_substeps = 64`, `CFL <= 0.95`, `ECU_DTC_MAX = 18` (`17` DTCs), `1936 B` `SIM5` v1, `144`/`149` symbol parity (`test_ws_a`, `test_ws_b`, `verify_phase3_5c.py`). |
+| Layer 3/6 Single Mount Authority & UI Sync (`DR-006`) | **PASS (CLOSED)** | `core_balance_mount` sole 6-DOF solver (`M1-1: bh_y=0.0, pul_y=0.0`); duplicate JS mount shake removed & `selWave` fixed (`web/app.js`). |
 | Layer 1/3 Single Canonical Orchestrator Path (`DR-001`) | **QUEUED (M3)** | `[APPROVED — Option A (2026-12-15)]`; `SimClosedLoop` promoted canonical, `SimState` retained frozen pending NASA-7 parity migration. |
-| Layer 2 Host-Only JSON Spec & Zero Silent Clamping (`DR-002`) | **QUEUED (M2)** | `[APPROVED — Option A (2026-12-15)]`; hardcoded geometry/maps, `FAULT_MAX_CYL = 8` vs `16`, and silent default clamping queued for M2. |
+| Layer 2 Host-Only JSON Spec & Zero Silent Clamping (`DR-002`) | **PASS (CLOSED in M2)** | `[APPROVED — Option A (2026-12-15)]`; Host validator/lowerer (`web/engine_spec_loader.js`), `EngineProfilePOD` (`7,472 B`), `FAULT_MAX_CYL = 16`, `16x16` maps, atomic apply (`SIM_ERR_CONFIG`), `make test_m2` PASS. |
 | Layer 4 Pure Electrical ECU <-> Plant Boundary (`DR-005`) | **QUEUED (M3/M10)** | `[APPROVED — Option A (2026-12-15)]`; 5 plant SI/knock/actuator bypasses in `sim_orchestrator.c`, synthetic Rail voltage in `wasm_bridge.c:895-905`, `actuator_core.c` excluded from `CORE_SRCS`. |
 | Layer 5 Timestamped `SIM5` & Wrap-Safe Interpolation (`DR-004`) | **QUEUED (M3/M8)** | `[APPROVED — Option A (2026-12-15)]`; `32-bit` tick truncation, single-frame polling, no `SimEvent`, unit mixing, `pstride=10` fallback. |
 | Layer 6 Declarative Registry & Option-A Frame (`DR-003`) | **QUEUED (M4–M6)** | `[APPROVED — Option A (2026-12-15)]`; regex + bbox pivot heuristics in `glb_rig_adapter.js` and missing Option-A preset queued for M4–M6. |
-| Layer 7 / Test Completeness | **M1 PASS / DOM GAP** | `42/42` test files wired & passing (`0` unwired C suites, `test_m1_units` `26/26`, `test_audio_3b.mjs` PASS); headless browser DOM E2E test remains `NOT VERIFIED`. |
+| Layer 7 / Test Completeness | **M2 PASS / DOM GAP** | `44/44` test files wired & passing (`0` unwired C suites, `test_m1_units` `26/26`, `make test_m2` PASS, `test_audio_3b.mjs` PASS); headless browser DOM E2E test remains `NOT VERIFIED`. |

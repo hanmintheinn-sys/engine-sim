@@ -15,6 +15,8 @@
 static SimState       g_sim;
 static SimClosedLoop  g_cl;
 static SimClTelemetry g_cl_telem;
+static EngineProfilePOD g_profile_staging;
+static int32_t          g_last_profile_err_field = (int32_t)EP_ERR_NONE;
 static double         g_trace_ring[WASM_TRACE_RING_CAP * WASM_TRACE_STRIDE];
 static float          g_pose_f32[KIN_MAX_CYL * POSE_STRIDE];
 #define RUNNER_VIS_MAX_CELLS 32
@@ -1818,4 +1820,52 @@ EMSCRIPTEN_KEEPALIVE
 int wasm_get_active_mode(void)
 {
     return g_active_mode;
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint8_t *wasm_get_profile_pod_ptr(void)
+{
+    return (uint8_t *)&g_profile_staging;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_profile_pod_size(void)
+{
+    return (int)sizeof(EngineProfilePOD);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_profile_abi_version(void)
+{
+    return (int)ENGINE_PROFILE_ABI_VERSION;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_last_profile_err(void)
+{
+    return (int)g_last_profile_err_field;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_apply_profile_pod_seed(uint32_t seed)
+{
+    int32_t err_field = (int32_t)EP_ERR_NONE;
+    int rc = sim_cl_apply_profile_ex(&g_cl, &g_profile_staging, (uint64_t)seed, &err_field);
+    g_last_profile_err_field = err_field;
+    if (rc != 0) {
+        return rc;
+    }
+    g_cl_initialized = 1;
+    g_active_mode    = 1;
+    sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    wasm_cl_scope_reset();
+    reset_bridge_buffers();
+    refresh_cl_pose_f32();
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_apply_profile_pod(void)
+{
+    return wasm_apply_profile_pod_seed(1u);
 }

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define FAULT_MAX_CYL 8
+#define FAULT_MAX_CYL 16
 
 typedef enum {
     WG_FAULT_NONE         = 0,

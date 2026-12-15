@@ -63,11 +63,11 @@ def main() -> int:
     assert fixed_total == 1936, f"Expected 1936, got {fixed_total}"
     assert "byteLength < 1936" in ws_bridge_js, "ws_bridge.js must validate >= 1936 B"
 
-    # 3. Verify CMD_* opcodes 1..21
+    # 3. Verify CMD_* opcodes 1..22
     cmds = re.findall(r"(CMD_[A-Z0-9_]+)\s*=\s*(\d+)", ws_server_c)
-    assert len(cmds) == 21, f"Expected 21 CMD opcodes, got {len(cmds)}: {cmds}"
+    assert len(cmds) == 22, f"Expected 22 CMD opcodes, got {len(cmds)}: {cmds}"
     cmd_ids = [int(v) for _, v in cmds]
-    assert cmd_ids == list(range(1, 22)), f"Non-contiguous CMD IDs: {cmd_ids}"
+    assert cmd_ids == list(range(1, 23)), f"Non-contiguous CMD IDs: {cmd_ids}"
 
     # 4. Verify DTC table size and enums
     m_dtc_max = re.search(r"#define\s+ECU_DTC_MAX\s+(\d+)", ecuf_h)

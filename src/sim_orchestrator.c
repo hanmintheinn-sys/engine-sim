@@ -633,9 +633,15 @@ static uint32_t advance_cyl0d_coupled(SimState *sim, int k, double omega_cur,
         eval_cyl_valve_areas(sim, c, c->theta + 0.5 * dtheta_sub,
                              &c->L_i, &c->L_e, &c->A_i, &c->A_e);
 
-        c->fault_ring_blowby_cda   = sim->part_faults.ring_blowby_cda_m2[k];
-        c->fault_valve_in_leak_cda = sim->part_faults.valve_in_leak_cda_m2[k];
-        c->fault_valve_ex_leak_cda = sim->part_faults.valve_ex_leak_cda_m2[k];
+        if (k >= 0 && k < FAULT_MAX_CYL) {
+            c->fault_ring_blowby_cda   = sim->part_faults.ring_blowby_cda_m2[k];
+            c->fault_valve_in_leak_cda = sim->part_faults.valve_in_leak_cda_m2[k];
+            c->fault_valve_ex_leak_cda = sim->part_faults.valve_ex_leak_cda_m2[k];
+        } else {
+            c->fault_ring_blowby_cda   = 0.0;
+            c->fault_valve_in_leak_cda = 0.0;
+            c->fault_valve_ex_leak_cda = 0.0;
+        }
         c->fault_p_crankcase_pa    = sim->part_faults.p_crankcase_pa;
         if (core_cyl0d_step_rk4(c, dtheta_sub) != 0) {
             step_flags |= SIM_ERR_NAN;
@@ -1642,8 +1648,16 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
         nxt->F_pin_load_N[k]   = hypot(ck->F_pin_gx, ck->F_pin_gy);
         nxt->omega_pin_rads[k] = ck->dphi_dth * cl->crank.omega;
         nxt->theta_720_deg[k]  = cl_wrap_720(th_cyc_kin * rad2deg + 360.0);
-        nxt->A_int_eff_m2[k]   = core_cyl0d_valve_eff_area(2, 0.032, lift_in, 1.0, 0.55);
-        nxt->A_exh_eff_m2[k]   = core_cyl0d_valve_eff_area(2, 0.028, lift_ex, 1.0, 0.55);
+        nxt->A_int_eff_m2[k]   = core_cyl0d_valve_eff_area(
+            cl->vt_n_in_valves > 0 ? cl->vt_n_in_valves : 2,
+            cl->vt_d_in_valve_m > 0.0 ? cl->vt_d_in_valve_m : 0.032,
+            lift_in, 1.0,
+            cl->vt_valve_cd > 0.0 ? cl->vt_valve_cd : 0.55);
+        nxt->A_exh_eff_m2[k]   = core_cyl0d_valve_eff_area(
+            cl->vt_n_ex_valves > 0 ? cl->vt_n_ex_valves : 2,
+            cl->vt_d_ex_valve_m > 0.0 ? cl->vt_d_ex_valve_m : 0.028,
+            lift_ex, 1.0,
+            cl->vt_valve_cd > 0.0 ? cl->vt_valve_cd : 0.55);
     }
 
     /* 2. Trigger Wheel (60-2 CKP + CMP) -> VR Coil -> Fast Harness -> Schmitt */
@@ -1739,9 +1753,10 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
     if (cl->ctrl_key_run && cur->ecu_fnd_out.sync_mode == ECU_SYNC_FULL_720) {
         double ecu_omega = cur->ecu_sync_omega_rads;
         double dt_edge   = cur->ecu_cpu_time_s - cur->ecu_sync_last_edge_t_s;
+        double deg_tooth = 360.0 / (double)(cl->ecu_fnd.cfg.teeth_total > 0 ? cl->ecu_fnd.cfg.teeth_total : 60);
         double max_ext   = (cur->ecu_sync_tooth_idx >= (cl->ecu_fnd.cfg.teeth_total - cl->ecu_fnd.cfg.teeth_missing - 1))
-                           ? (6.0 * (double)(cl->ecu_fnd.cfg.teeth_missing + 1) - 0.05)
-                           : 5.95;
+                           ? (deg_tooth * (double)(cl->ecu_fnd.cfg.teeth_missing + 1) - 0.05)
+                           : (deg_tooth - 0.05);
         double deg_ext   = core_clamp(core_max(dt_edge, 0.0) * ecu_omega * rad2deg, 0.0, max_ext);
         double deg_interp = cur->ecu_fnd_out.crank_angle_deg + deg_ext;
         double th_ecu_master_deg = cl_wrap_720(deg_interp + (360.0 - cl->tw_ckp.tdc_offset_deg));
@@ -1857,7 +1872,7 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
         double mdot_rated = cl->ecu_ctrl.cfg.inj_flow_ref_kgs * sqrt(p_rail / p_ref);
         double deliv_scale = (p_rail > 0.5e5) ? 1.0 : core_clamp(p_rail / 0.5e5, 0.0, 1.0);
         double T_int_cyl = cur->env_out.T_amb_K +
-                           0.35 * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0);
+                           cl->intercooler_bypass * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0);
 
         w_ign_nom.fault = WIRE_FAULT_NONE;
         w_inj_nom.fault = WIRE_FAULT_NONE;
@@ -1989,7 +2004,7 @@ static void cl_init_1d_runners(SimClosedLoop *cl)
     int n_cyl = cl->crank_cfg.n_cyl;
     double p_in0 = core_clamp(cl->sock_next.intake_out.p_man_pa, 18000.0, 350000.0);
     double T_in0 = core_clamp(cl->env.out.T_amb_K +
-                              0.35 * core_max(cl->sock_next.exh_out.T_comp_out_K - cl->env.out.T_amb_K, 0.0),
+                              cl->intercooler_bypass * core_max(cl->sock_next.exh_out.T_comp_out_K - cl->env.out.T_amb_K, 0.0),
                               CORE_T_MIN, 600.0);
     double p_ex0 = core_clamp(cl->sock_next.exh_out.p_exh_man_pa, 50000.0, 450000.0);
     double T_ex0 = core_clamp(cl->sock_next.exh_T_avg_K, CORE_T_MIN, 1600.0);
@@ -1999,10 +2014,15 @@ static void cl_init_1d_runners(SimClosedLoop *cl)
         Pipe1D *pex = &cl->pipe_ex[k];
         double cp_in, cp_ex;
 
-        init_runner_pipe(pin, 0.35, 0.044, 6, p_in0, T_in0, CORE_GAMMA_AIR, CORE_R_AIR);
-        pin->T_wall          = 330.0;
-        pin->enable_friction = 1;
-        pin->enable_wall_ht  = 0;
+        init_runner_pipe(pin,
+                         cl->run_in_length_m > 0.0 ? cl->run_in_length_m : 0.35,
+                         cl->run_in_diam_m > 0.0 ? cl->run_in_diam_m : 0.044,
+                         cl->run_in_n_cells >= PIPE_MIN_RUNNER_CELLS ? cl->run_in_n_cells : 6,
+                         p_in0, T_in0, CORE_GAMMA_AIR, CORE_R_AIR);
+        pin->roughness       = cl->run_in_roughness_m;
+        pin->T_wall          = (cl->run_in_wall_temp_K > 200.0) ? cl->run_in_wall_temp_K : 330.0;
+        pin->enable_friction = cl->run_in_en_fric;
+        pin->enable_wall_ht  = cl->run_in_en_ht;
         cp_in = pin->gamma * pin->R_gas / (pin->gamma - 1.0);
         pin->bc_lo.type       = BC_RESERVOIR;
         pin->bc_lo.dir        = +1;
@@ -2014,10 +2034,15 @@ static void cl_init_1d_runners(SimClosedLoop *cl)
         pin->bc_hi.valve_mdot = 0.0;
         pin->bc_hi.valve_h0   = cp_in * T_in0;
 
-        init_runner_pipe(pex, 0.45, 0.040, 6, p_ex0, T_ex0, 1.335, 287.0);
-        pex->T_wall          = 600.0;
-        pex->enable_friction = 1;
-        pex->enable_wall_ht  = 1;
+        init_runner_pipe(pex,
+                         cl->run_ex_length_m > 0.0 ? cl->run_ex_length_m : 0.45,
+                         cl->run_ex_diam_m > 0.0 ? cl->run_ex_diam_m : 0.040,
+                         cl->run_ex_n_cells >= PIPE_MIN_RUNNER_CELLS ? cl->run_ex_n_cells : 6,
+                         p_ex0, T_ex0, 1.335, 287.0);
+        pex->roughness       = cl->run_ex_roughness_m;
+        pex->T_wall          = (cl->run_ex_wall_temp_K > 200.0) ? cl->run_ex_wall_temp_K : 600.0;
+        pex->enable_friction = cl->run_ex_en_fric;
+        pex->enable_wall_ht  = cl->run_ex_en_ht;
         cp_ex = pex->gamma * pex->R_gas / (pex->gamma - 1.0);
         pex->bc_lo.type       = BC_VALVE;
         pex->bc_lo.dir        = +1;
@@ -2072,12 +2097,16 @@ static void cl_init_1d_runners(SimClosedLoop *cl)
 }
 
 static void step_pipe_cfl_substeps(Pipe1D *p, double dt_total, double t_base,
-                                   double cfl_target, uint32_t *flags_out)
+                                   double cfl_target, int max_substeps, uint32_t *flags_out)
 {
-    const int max_substeps = 64;
     double dt_rem = dt_total;
     double t_sub  = t_base;
     int sub;
+
+    if (max_substeps < 8) max_substeps = 8;
+    if (max_substeps > 64) max_substeps = 64;
+    if (cfl_target < 0.10) cfl_target = 0.10;
+    if (cfl_target > 0.95) cfl_target = 0.95;
 
     for (sub = 0; sub < max_substeps && dt_rem > 1.0e-12; ++sub) {
         double dt_cfl = pipe1d_fast_dt(p, cfl_target);
@@ -2113,7 +2142,7 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
     const double alpha_port   = dt_1d / (dt_1d + 4.0e-4);
     double p_man_pa    = core_clamp(cur->intake_out.p_man_pa, 12000.0, 400000.0);
     double T_man_K     = core_clamp(cur->env_out.T_amb_K +
-                                    0.35 * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0),
+                                    cl->intercooler_bypass * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0),
                                     CORE_T_MIN, 600.0);
     double p_exh_pa    = core_clamp(cur->exh_out.p_exh_man_pa, 50000.0, 600000.0);
     double T_exh_man_K = core_clamp(cur->exh_T_avg_K, cur->env_out.T_amb_K, 1500.0);
@@ -2147,7 +2176,10 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
                                 ? (cp_in * T_c + 0.5 * u_c * u_c)
                                 : (cp_in * T_cyl_k);
 
-        step_pipe_cfl_substeps(pin, dt_1d, t_base, 0.80, &cl->flags);
+        step_pipe_cfl_substeps(pin, dt_1d, t_base,
+                               cl->run_cfl_target > 0.0 ? cl->run_cfl_target : 0.80,
+                               cl->run_max_substeps > 0 ? cl->run_max_substeps : 64,
+                               &cl->flags);
 
         pipe_cell_puT(pin, GHI(pin), NULL, &p_p, &T_p);
         if (!isfinite(p_p) || !isfinite(T_p) || p_p <= 0.0 || T_p <= 0.0) {
@@ -2172,7 +2204,10 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
                                 ? (cp_ex * T_cyl_k)
                                 : (cp_ex * T_c + 0.5 * u_c * u_c);
 
-        step_pipe_cfl_substeps(pex, dt_1d, t_base, 0.80, &cl->flags);
+        step_pipe_cfl_substeps(pex, dt_1d, t_base,
+                               cl->run_cfl_target > 0.0 ? cl->run_cfl_target : 0.80,
+                               cl->run_max_substeps > 0 ? cl->run_max_substeps : 64,
+                               &cl->flags);
 
         pipe_cell_puT(pex, GLO(pex), NULL, &p_p, &T_p);
         if (!isfinite(p_p) || !isfinite(T_p) || p_p <= 0.0 || T_p <= 0.0) {
@@ -2288,7 +2323,7 @@ static void cl_step_med(SimClosedLoop *cl, double dt_med)
         memset(&in_ia, 0, sizeof(in_ia));
         in_ia.p_amb_pa            = cur->exh_out.p_boost_pa;
         in_ia.T_amb_K             = cur->env_out.T_amb_K +
-                                    0.35 * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0);
+                                    cl->intercooler_bypass * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0);
         in_ia.T_coolant_K         = cur->cool_T_eng_K;
         in_ia.v_bus_V             = (cl->harness.cfg.act[HPACT_ETC].fault == WIRE_FAULT_SHORT_VBATT)
                                     ? 0.0 : cur->harness_out.v_act_eng_V[HPACT_ETC];
@@ -2660,6 +2695,559 @@ static void cl_step_slow(SimClosedLoop *cl, double dt_slow)
     }
 }
 
+static void cl_settle_initial_bus(SimClosedLoop *cl, double T0)
+{
+    int k;
+
+    for (k = 0; k < cl->crank_cfg.n_cyl; ++k) {
+        double th_cyc_kin = cl_wrap_4pi(0.0 - cl->crank_cfg.fire_offset[k]);
+        double th_comb_deg = cl_wrap_720(th_cyc_kin * (180.0 / CORE_PI) + 360.0);
+
+        core_kin_eval_slider(&cl->crank_cfg,
+                             cl->crank.theta + cl->crank_cfg.pin_phase[k] - cl->crank_cfg.bank_angle[k],
+                             &cl->crank.cyl[k]);
+        cl->comb[k].prev_theta_deg    = th_comb_deg;
+        cl->comb[k].T_cyl_K           = cl->env.out.T_amb_K;
+        cl->comb[k].p_cyl_pa          = cl->env.out.p_amb_pa;
+        cl->comb[k].m_air_kg          = (cl->env.out.p_amb_pa * cl->crank.cyl[k].V) /
+                                        (287.058 * cl->env.out.T_amb_K);
+        cl->comb[k].out.p_cyl_pa      = cl->comb[k].p_cyl_pa;
+        cl->comb[k].out.T_cyl_K       = cl->comb[k].T_cyl_K;
+        cl->comb[k].out.lambda_actual = 1.0;
+
+        cl->sock_next.p_port_in_pa[k]  = cl->env.out.p_amb_pa;
+        cl->sock_next.T_port_in_K[k]   = cl->env.out.T_amb_K;
+        cl->sock_next.p_port_ex_pa[k]  = cl->env.out.p_amb_pa;
+        cl->sock_next.T_port_ex_K[k]   = cl->env.out.T_amb_K;
+        cl->sock_next.p_cyl_pa[k]      = cl->comb[k].p_cyl_pa;
+        cl->sock_next.T_cyl_K[k]       = cl->comb[k].T_cyl_K;
+        cl->sock_next.V_cyl_m3[k]      = cl->crank.cyl[k].V;
+        cl->sock_next.theta_720_deg[k] = th_comb_deg;
+        cl->sock_next.comb_out[k]      = cl->comb[k].out;
+    }
+
+    core_kin_eval_state(&cl->crank_cfg, &cl->vt_params, cl->sock_next.p_cyl_pa,
+                        cl->env.out.p_amb_pa, 0.0, &cl->crank, cl->pose);
+    core_bm_step(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, &cl->crank, 0.0, 0.0);
+
+    /* Settle initial double-buffered socket bus so tick 1 has zero startup transients */
+    cl->sock_next.env_out                = cl->env.out;
+    cl->sock_next.v_bus_V                = cl->elec.v_bus_V;
+    cl->sock_next.oil_T_K                = cl->oil_sys.T_oil_K;
+    cl->sock_next.oil_mu_Pa_s            = cl->oil_sys.mu_Pa_s;
+    cl->sock_next.cool_T_eng_K           = cl->cooling.T_eng_K;
+    cl->sock_next.cool_flow_frac         = 0.0;
+    cl->sock_next.cool_p_cap_gauge_pa    = cl->cooling.cfg.p_cap_gauge_pa;
+    cl->sock_next.exh_T_avg_K            = cl->env.out.T_amb_K;
+    cl->sock_next.comb_lambda_avg        = 1.0;
+    cl->sock_next.bh_out.T_block_K       = T0;
+    cl->sock_next.bh_out.T_head_K        = T0;
+    cl->sock_next.bh_out.bore_hot_m      = cl->crank_cfg.B *
+        (1.0 + cl->block_head.cfg.block_mat.cte_per_K * (T0 - 293.15));
+    cl->sock_next.pcv_out.p_crankcase_pa = cl->env.out.p_amb_pa;
+
+    {
+        IntakeSocketIn in_ia;
+        memset(&in_ia, 0, sizeof(in_ia));
+        in_ia.p_amb_pa    = cl->env.out.p_amb_pa;
+        in_ia.T_amb_K     = cl->env.out.T_amb_K;
+        in_ia.T_coolant_K = cl->cooling.T_eng_K;
+        in_ia.v_bus_V     = cl->elec.v_bus_V;
+        core_intake_step(&cl->intake, &in_ia, 0.001);
+        cl->sock_next.intake_out = cl->intake.out;
+    }
+    cl->exh.out.p_boost_pa   = cl->env.out.p_amb_pa;
+    cl->exh.out.T_comp_out_K = cl->env.out.T_amb_K;
+    cl->exh.out.p_exh_man_pa = cl->env.out.p_amb_pa;
+    cl->exh.out.v_o2_wb_V    = 1.90;
+    cl->sock_next.exh_out    = cl->exh.out;
+
+    {
+        double v_clt_ntc = core_es_ntc_step(&cl->ntc_clt, cl->cooling.T_eng_K, 0.05);
+        HarnessSocketIn h_in;
+        int i;
+        core_tw_eval(&cl->tw_cmp, cl->timing_drive.theta_cam_rad, 0.0, &cl->sock_next.tw_cmp_out);
+        cl->sock_next.v_hall_cmp_V = cl->sock_next.tw_cmp_out.voltage_v;
+        cl_populate_harness_in(cl, &cl->sock_next, v_clt_ntc, &h_in);
+        for (i = 0; i < 10; ++i) {
+            core_harness_step(&cl->harness, &h_in, 0.005);
+        }
+        cl->sock_next.harness_out = cl->harness.out;
+
+        /* Pre-align ECU Foundation ADC LPF to initial sensor voltages */
+        cl->ecu_fnd.adc[ECU_ADC_MAP].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_MAP];
+        cl->ecu_fnd.adc[ECU_ADC_TPS1].v_filt_V  = cl->harness.out.v_sens_ecu_V[HPIN_TPS1];
+        cl->ecu_fnd.adc[ECU_ADC_TPS2].v_filt_V  = cl->harness.out.v_sens_ecu_V[HPIN_TPS2];
+        cl->ecu_fnd.adc[ECU_ADC_CLT].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_CLT];
+        cl->ecu_fnd.adc[ECU_ADC_IAT].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_IAT];
+        cl->ecu_fnd.adc[ECU_ADC_VBATT].v_filt_V = cl->harness.out.v_sens_ecu_V[HPIN_VBATT];
+        for (i = 0; i < ECU_ADC_CHANNELS; ++i) {
+            cl->ecu_fnd.out.v_filt_V[i] = cl->ecu_fnd.adc[i].v_filt_V;
+        }
+        cl->sock_next.ecu_fnd_out = cl->ecu_fnd.out;
+    }
+
+    cl_init_1d_runners(cl);
+    cl->sock_cur    = cl->sock_next;
+    cl->initialized = 1;
+}
+
+int sim_cl_apply_profile_ex(SimClosedLoop *cl, const EngineProfilePOD *pod, uint64_t seed,
+                            int32_t *out_err_field)
+{
+    FlywheelCfg           tmp_fw;
+    PulleyDamperState     tmp_pul;
+    TimingDriveState      tmp_td;
+    TriggerWheelCfg       tmp_ckp;
+    TriggerWheelCfg       tmp_cmp;
+    CrankConfig           tmp_crank;
+    ValvetrainEditableCfg tmp_vt_edit;
+    ValvetrainParams      tmp_vt;
+    BlockHeadState        tmp_bh;
+    int                   is_diesel, k, i, j;
+    FuelDeliveryType      fd_type;
+    FuelType              f_type;
+    FuelAirLinkType       fal_type;
+    double                T0;
+
+    if (!cl) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_NULL;
+        return (int)SIM_ERR_CONFIG;
+    }
+    if (core_profile_validate(pod, out_err_field) != 0) {
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    /* Pre-build and validate all sub-configs on stack BEFORE mutating *cl (atomic guarantee) */
+    T0 = pod->t_init_K;
+    is_diesel = core_ecu_is_ci_mode((EcuFuelMode)pod->fuel_mode);
+
+    core_flywheel_init_default(&tmp_fw);
+    tmp_fw.outer_diameter_m = pod->flywheel_outer_diam_m;
+    tmp_fw.ring_gear_teeth  = pod->flywheel_ring_gear_teeth;
+    if (pod->flywheel_mass_kg > 0.0) {
+        tmp_fw.mass_override_kg = pod->flywheel_mass_kg;
+    }
+    if (core_flywheel_validate(&tmp_fw) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_FLYWHEEL;
+        return (int)SIM_ERR_CONFIG;
+    }
+    if (pod->flywheel_inertia_kgm2 > 0.0) {
+        tmp_fw.J_flywheel_kgm2 = pod->flywheel_inertia_kgm2;
+    }
+
+    core_pulley_init_default(&tmp_pul);
+    tmp_pul.cfg.mount_external = 1;
+
+    core_td_init_default(&tmp_td, (TimingDriveType)pod->td_type);
+    tmp_td.cfg.z_crank         = pod->td_z_crank;
+    tmp_td.cfg.z_cam           = pod->td_z_cam;
+    tmp_td.cfg.k_drive_Nm_rad  = pod->td_k_drive_Nm_rad;
+    tmp_td.cfg.c_drive_Nms_rad = pod->td_c_drive_Nms_rad;
+    tmp_td.cfg.J_cam_kgm2      = pod->td_j_cam_kgm2;
+    tmp_td.cfg.backlash_rad    = pod->td_backlash_rad;
+    if (core_td_validate(&tmp_td.cfg) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_TIMING_DRIVE;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    core_tw_init_preset(&tmp_ckp, TW_PRESET_60_2, (TriggerSensorType)pod->ckp_sensor_type);
+    tmp_ckp.n_teeth          = pod->ckp_n_teeth;
+    tmp_ckp.n_missing        = pod->ckp_n_missing;
+    tmp_ckp.tdc_offset_deg   = pod->ckp_tdc_offset_deg;
+    tmp_ckp.airgap_m         = pod->ckp_airgap_m;
+    tmp_ckp.outer_diameter_m = pod->ckp_outer_diam_m;
+    tmp_ckp.inner_diameter_m = core_min(0.045, 0.35 * pod->ckp_outer_diam_m);
+    tmp_ckp.tooth_length_m   = core_min(0.005, 0.10 * pod->ckp_outer_diam_m);
+    if (core_tw_validate(&tmp_ckp) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_TRIGGER_WHEEL;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    core_tw_init_preset(&tmp_cmp, TW_PRESET_60_2, (TriggerSensorType)pod->cmp_sensor_type);
+    tmp_cmp.n_teeth          = pod->cmp_n_teeth;
+    tmp_cmp.n_missing        = pod->cmp_n_missing;
+    tmp_cmp.tooth_width_frac = 0.35;
+    tmp_cmp.tdc_offset_deg   = pod->cmp_tdc_offset_deg;
+    if (core_tw_validate(&tmp_cmp) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_TRIGGER_WHEEL;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    memset(&tmp_crank, 0, sizeof(tmp_crank));
+    tmp_crank.layout    = (EngineLayout)pod->layout_type;
+    tmp_crank.B         = pod->bore_m;
+    tmp_crank.S         = pod->stroke_m;
+    tmp_crank.l         = pod->conrod_length_m;
+    tmp_crank.e_pin     = pod->wrist_pin_offset_m;
+    tmp_crank.cr        = pod->compression_ratio;
+    tmp_crank.m_piston  = pod->piston_mass_kg;
+    tmp_crank.m_rod     = pod->rod_mass_kg;
+    tmp_crank.rod_com   = pod->rod_com_ratio;
+    tmp_crank.J_crank   = pod->crank_inertia_kgm2 + tmp_fw.J_flywheel_kgm2 +
+                          tmp_ckp.J_wheel_kgm2 + tmp_pul.cfg.J_hub_kgm2;
+    tmp_crank.n_cyl     = pod->n_cyl;
+    tmp_crank.n_pins    = pod->n_pins;
+    tmp_crank.n_strokes = pod->n_strokes;
+    tmp_crank.n_cw      = pod->n_cw;
+    for (k = 0; k < pod->n_cyl; ++k) {
+        tmp_crank.pin_id[k]      = pod->cyl_pin_id[k];
+        tmp_crank.bank_angle[k]  = pod->cyl_bank_angle_rad[k];
+        tmp_crank.pin_phase[k]   = pod->cyl_pin_phase_rad[k];
+        tmp_crank.fire_offset[k] = pod->cyl_fire_offset_rad[k];
+        tmp_crank.z_pos[k]       = pod->cyl_z_pos_m[k];
+    }
+    for (k = 0; k < pod->n_cw; ++k) {
+        tmp_crank.cw_mr[k]    = pod->cw_mr_kgm[k];
+        tmp_crank.cw_phase[k] = pod->cw_phase_rad[k];
+        tmp_crank.cw_z[k]     = pod->cw_z_pos_m[k];
+    }
+    if (core_kin_validate_config(&tmp_crank) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_CONROD_GEOM;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    core_valve_kin_cfg_default(&tmp_vt_edit, (ValvetrainArchType)pod->vt_arch);
+    tmp_vt_edit.follower               = (CamFollowerType)pod->vt_follower;
+    tmp_vt_edit.lsa_deg                = pod->lsa_deg;
+    tmp_vt_edit.cant_angle_deg         = pod->cant_angle_deg;
+    tmp_vt_edit.F_preload_N            = pod->spring_preload_N;
+    tmp_vt_edit.k_spring_Nm            = pod->spring_rate_Nm;
+    tmp_vt_edit.recess_clear_m         = pod->recess_clearance_m;
+    tmp_vt_edit.in_lobe.r_base_m       = pod->in_base_circle_radius_m;
+    tmp_vt_edit.in_lobe.lobe_lift_m    = pod->in_lobe_lift_m;
+    tmp_vt_edit.in_lobe.open_crank_deg = pod->in_open_crank_deg;
+    tmp_vt_edit.in_lobe.dur_crank_deg  = pod->in_dur_crank_deg;
+    tmp_vt_edit.in_lobe.vvt_phase_deg  = pod->in_vvt_phase_deg;
+    tmp_vt_edit.in_rocker.ratio        = pod->in_rocker_ratio;
+    tmp_vt_edit.in_rocker.m_rocker_kg  = 0.0;
+    tmp_vt_edit.in_rocker.m_pushrod_kg = 0.0;
+    tmp_vt_edit.in_rocker.m_valve_kg   = pod->effective_mass_kg;
+    tmp_vt_edit.ex_lobe.r_base_m       = pod->ex_base_circle_radius_m;
+    tmp_vt_edit.ex_lobe.lobe_lift_m    = pod->ex_lobe_lift_m;
+    tmp_vt_edit.ex_lobe.open_crank_deg = pod->ex_open_crank_deg;
+    tmp_vt_edit.ex_lobe.dur_crank_deg  = pod->ex_dur_crank_deg;
+    tmp_vt_edit.ex_lobe.vvt_phase_deg  = pod->ex_vvt_phase_deg;
+    tmp_vt_edit.ex_rocker.ratio        = pod->ex_rocker_ratio;
+    tmp_vt_edit.ex_rocker.m_rocker_kg  = 0.0;
+    tmp_vt_edit.ex_rocker.m_pushrod_kg = 0.0;
+    tmp_vt_edit.ex_rocker.m_valve_kg   = pod->effective_mass_kg;
+    if (core_valve_kin_apply_cfg(&tmp_vt, &tmp_vt_edit) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_CAM_LOBE;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    core_bh_init(&tmp_bh, (MetalMaterial)pod->block_material, (MetalMaterial)pod->head_material, T0);
+    tmp_bh.cfg.n_cyl              = pod->n_cyl;
+    tmp_bh.cfg.bore_nom_m         = pod->bore_m;
+    tmp_bh.cfg.vol_block_metal_m3 = pod->vol_block_metal_m3;
+    tmp_bh.cfg.vol_head_metal_m3  = pod->vol_head_metal_m3;
+    tmp_bh.cfg.m_internals_kg     = pod->m_internals_kg;
+    tmp_bh.cfg.mount_external     = 1;
+    if (core_bh_validate(&tmp_bh.cfg) != 0) {
+        if (out_err_field) *out_err_field = (int32_t)EP_ERR_COOLING_LUBE;
+        return (int)SIM_ERR_CONFIG;
+    }
+
+    /* Validation succeeded: commit atomically to *cl (preserve active_profile if self-aliased) */
+    memset(cl, 0, offsetof(SimClosedLoop, has_active_profile));
+    if (pod != &cl->active_profile) {
+        cl->active_profile = *pod;
+    }
+    cl->has_active_profile = 1;
+
+    cl->layout          = (EngineLayout)pod->layout_type;
+    cl->eng_type        = is_diesel ? ECUC_ENG_CI_DIESEL : ECUC_ENG_SI_GASOLINE;
+    cl->T_init_K        = T0;
+    cl->seed            = seed;
+    cl->enable_1d_euler = pod->enable_1d_euler ? 1 : 0;
+
+    cl->vt_n_in_valves     = pod->n_in_valves;
+    cl->vt_n_ex_valves     = pod->n_ex_valves;
+    cl->vt_d_in_valve_m    = pod->d_in_valve_m;
+    cl->vt_d_ex_valve_m    = pod->d_ex_valve_m;
+    cl->vt_valve_cd        = pod->valve_discharge_coeff;
+    cl->intercooler_bypass = 1.0 - pod->eta_intercooler;
+    cl->run_cfl_target     = pod->cfl_target;
+    cl->run_max_substeps   = pod->max_substeps;
+    cl->run_in_n_cells     = pod->in_runner_n_cells;
+    cl->run_in_en_fric     = pod->in_runner_enable_friction ? 1 : 0;
+    cl->run_in_en_ht       = pod->in_runner_enable_wall_ht ? 1 : 0;
+    cl->run_ex_n_cells     = pod->ex_runner_n_cells;
+    cl->run_ex_en_fric     = pod->ex_runner_enable_friction ? 1 : 0;
+    cl->run_ex_en_ht       = pod->ex_runner_enable_wall_ht ? 1 : 0;
+    cl->run_in_length_m    = pod->in_runner_length_m;
+    cl->run_in_diam_m      = pod->in_runner_diam_m;
+    cl->run_in_roughness_m = pod->in_runner_roughness_m;
+    cl->run_in_wall_temp_K = pod->in_runner_wall_temp_K;
+    cl->run_ex_length_m    = pod->ex_runner_length_m;
+    cl->run_ex_diam_m      = pod->ex_runner_diam_m;
+    cl->run_ex_roughness_m = pod->ex_runner_roughness_m;
+    cl->run_ex_wall_temp_K = pod->ex_runner_wall_temp_K;
+
+    core_clock_init_default(&cl->clk);
+    core_env_init_default(&cl->env);
+
+    cl->flywheel = tmp_fw;
+    core_starter_init_default(&cl->starter_cfg);
+    cl->pulley       = tmp_pul;
+    cl->timing_drive = tmp_td;
+    cl->tw_ckp       = tmp_ckp;
+    cl->tw_cmp       = tmp_cmp;
+    cl->crank_cfg    = tmp_crank;
+    core_kin_crank_cfg_default(&cl->crank_edit, &cl->crank_cfg);
+    cl->crank_edit.d_main     = pod->d_main_m;
+    cl->crank_edit.l_main     = pod->l_main_m;
+    cl->crank_edit.c_main     = pod->c_main_m;
+    cl->crank_edit.d_rod      = pod->d_rod_m;
+    cl->crank_edit.l_rod      = pod->l_rod_m;
+    cl->crank_edit.c_rod      = pod->c_rod_m;
+    cl->crank_edit.bore_pitch = pod->bore_pitch_m;
+    core_kin_reset_state(&cl->crank, 0.0, 0.0);
+
+    cl->vt_edit   = tmp_vt_edit;
+    cl->vt_params = tmp_vt;
+    core_td_reset(&cl->timing_drive, 0.0, 0.0);
+
+    core_elec_init_default(&cl->elec);
+    cl->elec.batt.n_series          = pod->batt_n_series;
+    cl->elec.batt.n_parallel        = pod->batt_n_parallel;
+    cl->elec.batt.q_cell_C          = pod->batt_cell_capacity_C;
+    cl->elec.batt.r_cell_ref_Ohm    = pod->batt_r_cell_ref_Ohm;
+    cl->elec.v_ocv_V                = core_elec_batt_ocv(&cl->elec.batt);
+    cl->elec.r_batt_Ohm             = core_elec_batt_R(&cl->elec.batt);
+    cl->elec.v_bus_V                = cl->elec.v_ocv_V;
+    cl->elec.starter.gear_ratio     = pod->starter_gear_ratio;
+    cl->elec.starter.k_t_Nm_per_A   = pod->starter_kt_Nm_per_A;
+    cl->elec.starter.k_e_Vs_per_rad = pod->starter_ke_Vs_per_rad;
+    cl->elec.starter.R_armature_Ohm = pod->starter_r_armature_Ohm;
+    cl->elec.starter.I_no_load_A    = 28.0;
+    cl->elec.alt.belt_ratio         = pod->alt_belt_ratio;
+    cl->elec.alt.I_max_A            = pod->alt_i_max_A;
+    cl->elec.reg.v_set_ref_V        = pod->alt_v_set_ref_V;
+    core_es_vr_init(&cl->vr_ckp);
+    core_es_schmitt_init(&cl->schmitt_ckp, 0.04, 0.15, 5.0, 0);
+    core_es_schmitt_init(&cl->schmitt_cmp, 1.50, 3.00, 5.0, 0);
+    core_es_ntc_init(&cl->ntc_clt);
+    core_es_piezo_init(&cl->piezo_knock);
+
+    if (pod->fuel_mode == (int32_t)ECU_MODE_SI_GDI) {
+        fd_type = FUEL_SYS_GDI;
+    } else if (is_diesel) {
+        fd_type = FUEL_SYS_CRDI;
+    } else {
+        fd_type = FUEL_SYS_PORT_EFI;
+    }
+    if (pod->fuel_kind == (int32_t)EP_FUEL_KIND_DIESEL || pod->fuel_kind == (int32_t)EP_FUEL_KIND_NC7H16) {
+        f_type = FUEL_DIESEL;
+    } else if (pod->fuel_kind == (int32_t)EP_FUEL_KIND_E85) {
+        f_type = FUEL_E85;
+    } else {
+        f_type = FUEL_GASOLINE;
+    }
+    core_fuel_init(&cl->fuel, fd_type, f_type);
+    cl->fuel.cfg.fuel.rho_kg_m3   = pod->fuel_density_kg_m3;
+    cl->fuel.cfg.fuel.bulk_mod_pa = pod->bulk_modulus_pa;
+    cl->fuel.cfg.fuel.lhv_J_kg    = pod->lhv_j_kg;
+    cl->fuel.cfg.rail_vol_m3      = pod->rail_vol_m3;
+    if (pod->p_inj_max_pa > cl->fuel.cfg.rail_p_max_pa) {
+        cl->fuel.cfg.rail_p_max_pa = pod->p_inj_max_pa;
+    }
+
+    fal_type = (fd_type == FUEL_SYS_CRDI) ? FAL_CRDI :
+               ((fd_type == FUEL_SYS_GDI) ? FAL_GDI : FAL_PORT_EFI);
+    core_intake_init(&cl->intake, (ThrottleType)pod->throttle_type,
+                     (IdleSysType)pod->idle_sys_type, fal_type);
+    cl->intake.cfg.throt_diam_m = pod->throttle_diam_m;
+    cl->intake.cfg.throt_cd     = pod->throttle_cd;
+    cl->intake.cfg.man_vol_m3   = pod->intake_plenum_vol_m3;
+
+    core_exh_init_default(&cl->exh);
+    cl->exh.cfg.exh_vol_m3      = pod->exhaust_plenum_vol_m3;
+    cl->exh.cfg.J_turbo_kgm2    = pod->j_turbo_kgm2;
+    cl->exh.cfg.A_turb_eff_m2   = pod->a_turb_eff_m2;
+    cl->exh.cfg.A_wg_max_m2     = pod->a_wg_max_m2;
+    cl->exh.cfg.eta_turb        = pod->eta_turb;
+    cl->exh.cfg.eta_comp        = pod->eta_comp;
+    cl->exh.cfg.omega_pr_ref    = pod->omega_pr_ref_rads;
+    cl->exh.cfg.omega_turbo_max = pod->omega_max_rads;
+    cl->exh.cfg.pr_comp_max     = pod->pr_comp_max;
+    cl->exh.cfg.p_wg_crack_pa   = pod->p_wg_crack_pa;
+    cl->exh.cfg.p_wg_full_pa    = pod->p_wg_full_pa;
+    cl->exh.cfg.p_overboost_pa  = pod->p_overboost_pa;
+    cl->exh.cfg.A_egr_max_m2    = pod->a_egr_max_m2;
+    if (!pod->turbo_enabled) {
+        cl->exh.cfg.k_pr_speed    = 0.0;
+        cl->exh.cfg.pr_comp_max   = 1.0;
+        cl->exh.omega_turbo_rads  = 0.0;
+        cl->exh.cfg.A_turb_eff_m2 = core_max(pod->a_turb_eff_m2, 2.5e-3);
+    }
+
+    core_pcv_ac_init(&cl->pcv_ac, AC_TYPE_FIXED_CLUTCH);
+    core_oil_init(&cl->oil_sys, (OilSaeGrade)pod->oil_grade, T0);
+    core_oil_circuit_init(&cl->oil_circuit, (OilPumpDriveType)pod->oil_pump_drive);
+    cl->oil_sys.cfg.p_relief_pa           = pod->oil_relief_crack_pa;
+    cl->oil_circuit.cfg.p_relief_crack_pa = pod->oil_relief_crack_pa;
+    core_bearing_default(&cl->main_brg_geom, pod->d_main_m, pod->l_main_m, pod->c_main_m);
+    core_bearing_default(&cl->rod_brg_geom,  pod->d_rod_m,  pod->l_rod_m,  pod->c_rod_m);
+
+    core_cooling_init(&cl->cooling, (CoolPumpDriveType)pod->coolant_pump_drive, T0);
+    cl->cooling.cfg.T_thermo_crack_K = pod->thermostat_crack_K;
+    cl->cooling.cfg.T_thermo_full_K  = pod->thermostat_full_K;
+    cl->cooling.cfg.p_cap_gauge_pa   = pod->p_cap_gauge_pa;
+    cl->cooling.cfg.T_overheat_K     = pod->t_overheat_K;
+    cl->cooling.T_boil_K             = core_cooling_boil_temp(cl->cooling.cfg.p_cap_gauge_pa);
+
+    cl->block_head = tmp_bh;
+
+    core_bm_init(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, pod->m_static_kg);
+    cl->bal_mount_cfg.bal.mode           = (BalancerMode)pod->balancer_mode;
+    cl->bal_mount_cfg.bal.enabled        = pod->balancer_enabled ? 1 : 0;
+    cl->bal_mount_cfg.bal.speed_ratio    = pod->bal_speed_ratio;
+    cl->bal_mount_cfg.bal.mr_per_weight  = pod->bal_mr_per_weight_kgm;
+    cl->bal_mount_cfg.bal.phase_base_rad = pod->bal_phase_base_rad;
+    cl->bal_mount_cfg.bal.z_arm_m        = pod->bal_z_arm_m;
+    cl->bal_mount_cfg.m_static_kg        = pod->m_static_kg;
+    cl->bal_mount_cfg.m_total_kg         = pod->m_static_kg +
+                                           (double)cl->crank_cfg.n_cyl *
+                                           (cl->crank_cfg.m_recip + cl->crank_cfg.m_rot);
+    cl->bal_mount_cfg.cg0_x              = pod->cg0_m[0];
+    cl->bal_mount_cfg.cg0_y              = pod->cg0_m[1];
+    cl->bal_mount_cfg.cg0_z              = pod->cg0_m[2];
+    cl->bal_mount_cfg.I_xx               = pod->inertia_principal_kgm2[0];
+    cl->bal_mount_cfg.I_yy               = pod->inertia_principal_kgm2[1];
+    cl->bal_mount_cfg.I_zz               = pod->inertia_principal_kgm2[2];
+    cl->bal_mount_cfg.n_mounts           = pod->n_mounts;
+    for (k = 0; k < pod->n_mounts && k < BM_MAX_MOUNTS; ++k) {
+        cl->bal_mount_cfg.mounts[k].x      = pod->mount_pos_m[k][0];
+        cl->bal_mount_cfg.mounts[k].y      = pod->mount_pos_m[k][1];
+        cl->bal_mount_cfg.mounts[k].z      = pod->mount_pos_m[k][2];
+        cl->bal_mount_cfg.mounts[k].kx     = pod->mount_stiffness_nm[k][0];
+        cl->bal_mount_cfg.mounts[k].ky     = pod->mount_stiffness_nm[k][1];
+        cl->bal_mount_cfg.mounts[k].kz     = pod->mount_stiffness_nm[k][2];
+        cl->bal_mount_cfg.mounts[k].cx     = pod->mount_damping_nsm[k][0];
+        cl->bal_mount_cfg.mounts[k].cy     = pod->mount_damping_nsm[k][1];
+        cl->bal_mount_cfg.mounts[k].cz     = pod->mount_damping_nsm[k][2];
+        cl->bal_mount_cfg.mounts[k].health = 1.0;
+    }
+    core_bm_reset(&cl->bal_mount_cfg, &cl->bal_mount);
+
+    core_smoke_init(&cl->smoke, is_diesel ? SMOKE_ENG_DIESEL : SMOKE_ENG_GASOLINE, pod->has_dpf ? 1 : 0);
+
+    core_harness_init_default(&cl->harness);
+    cl->harness.cfg.gnd_length_m              = pod->gnd_strap_length_m;
+    cl->harness.cfg.gnd_area_m2               = pod->gnd_strap_area_m2;
+    cl->harness.cfg.act[HPACT_IGN1].r_src_Ohm = 0.03;
+    for (k = 0; k < HARNESS_SENS_COUNT; ++k) {
+        cl->harness.cfg.sens[k].is_differential = (pod->differential_sens_mask & (1u << k)) ? 1 : 0;
+    }
+
+    core_ecuf_init_default(&cl->ecu_fnd);
+    cl->ecu_fnd.cfg.teeth_total         = pod->ckp_n_teeth;
+    cl->ecu_fnd.cfg.teeth_missing       = pod->ckp_n_missing;
+    cl->ecu_fnd.cfg.cmp_ref_rise_deg    = pod->cmp_ref_rise_deg;
+    cl->ecu_fnd.cfg.cmp_corr_tol_deg    = pod->cmp_corr_tol_deg;
+    cl->ecu_fnd.cfg.oil_min_diag_pa     = pod->oil_min_diag_pa;
+    cl->ecu_fnd.cfg.t_overheat_diag_K   = pod->t_overheat_K;
+    cl->ecu_fnd.cfg.p_overboost_diag_pa = pod->p_overboost_pa;
+
+    core_ecuc_init(&cl->ecu_ctrl, cl->eng_type);
+    cl->ecu_ctrl.cfg.n_cyl            = cl->crank_cfg.n_cyl;
+    cl->ecu_ctrl.cfg.n_rpm_bins       = pod->ecu_n_rpm_bins;
+    cl->ecu_ctrl.cfg.n_load_bins      = pod->ecu_n_load_bins;
+    cl->ecu_ctrl.cfg.n_vbat_bins      = pod->ecu_n_vbat_bins;
+    cl->ecu_ctrl.cfg.V_cyl_disp_m3    = cl->crank_cfg.V_d;
+    cl->ecu_ctrl.cfg.afr_stoich       = pod->afr_stoich;
+    cl->ecu_ctrl.cfg.inj_flow_ref_kgs = pod->inj_flow_ref_kgs;
+    cl->ecu_ctrl.cfg.p_rail_ref_pa    = pod->p_rail_ref_pa;
+    memset(cl->ecu_ctrl.cfg.rpm_axis, 0, sizeof(cl->ecu_ctrl.cfg.rpm_axis));
+    memset(cl->ecu_ctrl.cfg.load_axis_pa, 0, sizeof(cl->ecu_ctrl.cfg.load_axis_pa));
+    memset(cl->ecu_ctrl.cfg.ve_map, 0, sizeof(cl->ecu_ctrl.cfg.ve_map));
+    memset(cl->ecu_ctrl.cfg.ign_adv_map, 0, sizeof(cl->ecu_ctrl.cfg.ign_adv_map));
+    memset(cl->ecu_ctrl.cfg.vbat_axis_V, 0, sizeof(cl->ecu_ctrl.cfg.vbat_axis_V));
+    memset(cl->ecu_ctrl.cfg.dwell_table_s, 0, sizeof(cl->ecu_ctrl.cfg.dwell_table_s));
+    memset(cl->ecu_ctrl.cfg.inj_dead_table_s, 0, sizeof(cl->ecu_ctrl.cfg.inj_dead_table_s));
+    for (j = 0; j < pod->ecu_n_rpm_bins; ++j) {
+        cl->ecu_ctrl.cfg.rpm_axis[j] = pod->rpm_axis[j];
+    }
+    for (i = 0; i < pod->ecu_n_load_bins; ++i) {
+        cl->ecu_ctrl.cfg.load_axis_pa[i] = pod->load_axis_pa[i];
+        for (j = 0; j < pod->ecu_n_rpm_bins; ++j) {
+            cl->ecu_ctrl.cfg.ve_map[i][j]      = pod->ve_map[i][j];
+            cl->ecu_ctrl.cfg.ign_adv_map[i][j] = pod->ign_adv_map_deg[i][j];
+        }
+    }
+    for (i = 0; i < pod->ecu_n_vbat_bins; ++i) {
+        cl->ecu_ctrl.cfg.vbat_axis_V[i]      = pod->vbat_axis_V[i];
+        cl->ecu_ctrl.cfg.dwell_table_s[i]    = pod->dwell_table_s[i];
+        cl->ecu_ctrl.cfg.inj_dead_table_s[i] = pod->inj_dead_table_s[i];
+    }
+    cl->ecu_ctrl.cfg.idle_rpm_warm     = pod->idle_rpm_warm;
+    cl->ecu_ctrl.cfg.idle_rpm_cold     = pod->idle_rpm_cold;
+    cl->ecu_ctrl.cfg.rpm_rev_limit     = pod->rpm_rev_limit;
+    cl->ecu_ctrl.cfg.rpm_rev_hyst      = pod->rpm_rev_hyst;
+    cl->ecu_ctrl.cfg.p_boost_max_pa    = pod->p_boost_target_max_pa;
+    cl->ecu_ctrl.cfg.p_rail_min_pa     = pod->p_rail_target_min_pa;
+    cl->ecu_ctrl.cfg.p_rail_max_pa     = pod->p_rail_target_max_pa;
+    cl->ecu_ctrl.cfg.limp_rpm_limit    = pod->limp_rpm_limit;
+    cl->ecu_ctrl.cfg.limp_etc_max      = pod->limp_etc_max;
+    cl->ecu_ctrl.cfg.limp_boost_max_pa = pod->limp_boost_max_pa;
+    cl->ecu_ctrl.cfg.limp_rail_max_pa  = pod->limp_rail_max_pa;
+    if (!is_diesel) {
+        cl->ecu_ctrl.cfg.idle_base_duty = 0.065;
+        cl->ecu_ctrl.cfg.kp_idle        = 1.6e-4;
+        cl->ecu_ctrl.cfg.ki_idle        = 1.2e-4;
+        cl->ecu_ctrl.cfg.kd_idle        = 3.5e-5;
+    }
+
+    cl->ctrl_key_run  = 1;
+    cl->ecu_kick_wdt  = 1;
+
+    for (k = 0; k < cl->crank_cfg.n_cyl; ++k) {
+        core_ign_init_default(&cl->ign_coil[k]);
+        core_es_inj_init(&cl->inj_drv[k], is_diesel ? INJ_DRV_PEAK_HOLD : INJ_DRV_SATURATED);
+        core_comb_init(&cl->comb[k],
+                       is_diesel ? COMB_MODE_CI_DIESEL : COMB_MODE_SI_GASOLINE,
+                       cl->crank_cfg.B, cl->crank_cfg.S, cl->crank_cfg.cr);
+        cl->comb[k].cfg.lhv_J_kg          = pod->lhv_j_kg;
+        cl->comb[k].cfg.afr_stoich        = pod->afr_stoich;
+        cl->comb[k].cfg.fuel_ron          = pod->ron;
+        cl->comb[k].cfg.comb_eff          = pod->comb_eff;
+        cl->comb[k].cfg.wiebe_a           = pod->wiebe_a;
+        cl->comb[k].cfg.wiebe_m           = pod->wiebe_m;
+        cl->comb[k].cfg.si_ign_delay_deg  = pod->si_ign_delay_deg;
+        cl->comb[k].cfg.si_burn_dur_deg   = pod->si_burn_dur_deg;
+        cl->comb[k].cfg.ci_premix_dur_deg = pod->ci_premix_dur_deg;
+        cl->comb[k].cfg.ci_diff_dur_deg   = pod->ci_diff_dur_deg;
+        cl->comb[k].cfg.ci_diff_m         = pod->ci_diff_m;
+
+        core_pr_init_default(&cl->piston_ring[k]);
+        cl->piston_ring[k].cfg.bore_nom_m         = pod->bore_m;
+        cl->piston_ring[k].cfg.piston_diam_cold_m = pod->piston_skirt_cold_diam_m;
+        cl->piston_ring[k].cfg.cte_piston_per_K   = pod->piston_cte_per_K;
+        cl->piston_ring[k].cfg.ring_end_gap_m     = pod->ring_end_gap_m;
+        cl->piston_ring[k].cfg.ring_tension_N     = pod->ring_tension_N;
+        cl->piston_ring[k].cfg.m_piston_kg        = pod->piston_mass_kg;
+    }
+
+    cl_settle_initial_bus(cl, T0);
+    if (out_err_field) *out_err_field = (int32_t)EP_ERR_NONE;
+    return 0;
+}
+
+int sim_cl_apply_profile(SimClosedLoop *cl, const EngineProfilePOD *pod, uint64_t seed)
+{
+    return sim_cl_apply_profile_ex(cl, pod, seed, NULL);
+}
+
+const EngineProfilePOD *sim_cl_get_profile(const SimClosedLoop *cl)
+{
+    if (!cl || !cl->has_active_profile) {
+        return NULL;
+    }
+    return &cl->active_profile;
+}
+
 int sim_cl_init(SimClosedLoop *cl, EngineLayout layout, EcuCtrlEngineType eng_type,
                 double T_init_K, uint64_t seed)
 {
@@ -2690,6 +3278,13 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     if (!cl) {
         return;
     }
+    if (cl->has_active_profile) {
+        cl->active_profile.enable_1d_euler = cl->initialized
+            ? (cl->enable_1d_euler ? 1 : 0)
+            : cl->active_profile.enable_1d_euler;
+        (void)sim_cl_apply_profile_ex(cl, &cl->active_profile, seed, NULL);
+        return;
+    }
     layout    = cl->layout;
     eng_type  = cl->eng_type;
     T0        = (cl->T_init_K > 220.0) ? cl->T_init_K : 358.15;
@@ -2702,6 +3297,29 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     cl->T_init_K        = T0;
     cl->seed            = seed;
     cl->enable_1d_euler = en_1d;
+
+    cl->vt_n_in_valves     = 2;
+    cl->vt_n_ex_valves     = 2;
+    cl->vt_d_in_valve_m    = 0.032;
+    cl->vt_d_ex_valve_m    = 0.028;
+    cl->vt_valve_cd        = 0.55;
+    cl->intercooler_bypass = 0.35;
+    cl->run_cfl_target     = 0.80;
+    cl->run_max_substeps   = 64;
+    cl->run_in_n_cells     = 6;
+    cl->run_in_en_fric     = 1;
+    cl->run_in_en_ht       = 0;
+    cl->run_ex_n_cells     = 6;
+    cl->run_ex_en_fric     = 1;
+    cl->run_ex_en_ht       = 1;
+    cl->run_in_length_m    = 0.35;
+    cl->run_in_diam_m      = 0.044;
+    cl->run_in_roughness_m = 0.0;
+    cl->run_in_wall_temp_K = 330.0;
+    cl->run_ex_length_m    = 0.45;
+    cl->run_ex_diam_m      = 0.040;
+    cl->run_ex_roughness_m = 0.0;
+    cl->run_ex_wall_temp_K = 600.0;
 
     core_clock_init_default(&cl->clk);
     core_env_init_default(&cl->env);
@@ -2808,9 +3426,6 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     cl->ecu_kick_wdt  = 1;
 
     for (k = 0; k < cl->crank_cfg.n_cyl; ++k) {
-        double th_cyc_kin = cl_wrap_4pi(0.0 - cl->crank_cfg.fire_offset[k]);
-        double th_comb_deg = cl_wrap_720(th_cyc_kin * (180.0 / CORE_PI) + 360.0);
-
         core_ign_init_default(&cl->ign_coil[k]);
         core_es_inj_init(&cl->inj_drv[k], is_diesel ? INJ_DRV_PEAK_HOLD : INJ_DRV_SATURATED);
         core_comb_init(&cl->comb[k],
@@ -2818,90 +3433,9 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
                        cl->crank_cfg.B, cl->crank_cfg.S, cl->crank_cfg.cr);
         core_pr_init_default(&cl->piston_ring[k]);
         cl->piston_ring[k].cfg.piston_diam_cold_m = 0.08586; /* 70 um radial cold skirt clearance for CI block */
-
-        core_kin_eval_slider(&cl->crank_cfg,
-                             cl->crank.theta + cl->crank_cfg.pin_phase[k] - cl->crank_cfg.bank_angle[k],
-                             &cl->crank.cyl[k]);
-        cl->comb[k].prev_theta_deg = th_comb_deg;
-        cl->comb[k].T_cyl_K        = cl->env.out.T_amb_K;
-        cl->comb[k].p_cyl_pa       = cl->env.out.p_amb_pa;
-        cl->comb[k].m_air_kg       = (cl->env.out.p_amb_pa * cl->crank.cyl[k].V) /
-                                     (287.058 * cl->env.out.T_amb_K);
-        cl->comb[k].out.p_cyl_pa   = cl->comb[k].p_cyl_pa;
-        cl->comb[k].out.T_cyl_K    = cl->comb[k].T_cyl_K;
-        cl->comb[k].out.lambda_actual = 1.0;
-
-        cl->sock_next.p_cyl_pa[k]      = cl->comb[k].p_cyl_pa;
-        cl->sock_next.T_cyl_K[k]       = cl->comb[k].T_cyl_K;
-        cl->sock_next.V_cyl_m3[k]      = cl->crank.cyl[k].V;
-        cl->sock_next.theta_720_deg[k] = th_comb_deg;
-        cl->sock_next.comb_out[k]      = cl->comb[k].out;
     }
 
-    core_kin_eval_state(&cl->crank_cfg, &cl->vt_params, cl->sock_next.p_cyl_pa,
-                        cl->env.out.p_amb_pa, 0.0, &cl->crank, cl->pose);
-    core_bm_step(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, &cl->crank, 0.0, 0.0);
-
-    /* Settle initial double-buffered socket bus so tick 1 has zero startup transients */
-    cl->sock_next.env_out             = cl->env.out;
-    cl->sock_next.v_bus_V             = cl->elec.v_bus_V;
-    cl->sock_next.oil_T_K             = cl->oil_sys.T_oil_K;
-    cl->sock_next.oil_mu_Pa_s         = cl->oil_sys.mu_Pa_s;
-    cl->sock_next.cool_T_eng_K        = cl->cooling.T_eng_K;
-    cl->sock_next.cool_flow_frac      = 0.0;
-    cl->sock_next.cool_p_cap_gauge_pa = cl->cooling.cfg.p_cap_gauge_pa;
-    cl->sock_next.exh_T_avg_K         = cl->env.out.T_amb_K;
-    cl->sock_next.comb_lambda_avg     = 1.0;
-    cl->sock_next.bh_out.T_block_K    = T0;
-    cl->sock_next.bh_out.T_head_K     = T0;
-    cl->sock_next.bh_out.bore_hot_m   = cl->crank_cfg.B *
-        (1.0 + cl->block_head.cfg.block_mat.cte_per_K * (T0 - 293.15));
-    cl->sock_next.pcv_out.p_crankcase_pa = cl->env.out.p_amb_pa;
-
-    {
-        IntakeSocketIn in_ia;
-        memset(&in_ia, 0, sizeof(in_ia));
-        in_ia.p_amb_pa    = cl->env.out.p_amb_pa;
-        in_ia.T_amb_K     = cl->env.out.T_amb_K;
-        in_ia.T_coolant_K = cl->cooling.T_eng_K;
-        in_ia.v_bus_V     = cl->elec.v_bus_V;
-        core_intake_step(&cl->intake, &in_ia, 0.001);
-        cl->sock_next.intake_out = cl->intake.out;
-    }
-    cl->exh.out.p_boost_pa     = cl->env.out.p_amb_pa;
-    cl->exh.out.T_comp_out_K   = cl->env.out.T_amb_K;
-    cl->exh.out.p_exh_man_pa   = cl->env.out.p_amb_pa;
-    cl->exh.out.v_o2_wb_V      = 1.90;
-    cl->sock_next.exh_out      = cl->exh.out;
-
-    {
-        double v_clt_ntc = core_es_ntc_step(&cl->ntc_clt, cl->cooling.T_eng_K, 0.05);
-        HarnessSocketIn h_in;
-        int i;
-        core_tw_eval(&cl->tw_cmp, cl->timing_drive.theta_cam_rad, 0.0, &cl->sock_next.tw_cmp_out);
-        cl->sock_next.v_hall_cmp_V = cl->sock_next.tw_cmp_out.voltage_v;
-        cl_populate_harness_in(cl, &cl->sock_next, v_clt_ntc, &h_in);
-        for (i = 0; i < 10; ++i) {
-            core_harness_step(&cl->harness, &h_in, 0.005);
-        }
-        cl->sock_next.harness_out = cl->harness.out;
-
-        /* Pre-align ECU Foundation ADC LPF to initial sensor voltages */
-        cl->ecu_fnd.adc[ECU_ADC_MAP].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_MAP];
-        cl->ecu_fnd.adc[ECU_ADC_TPS1].v_filt_V  = cl->harness.out.v_sens_ecu_V[HPIN_TPS1];
-        cl->ecu_fnd.adc[ECU_ADC_TPS2].v_filt_V  = cl->harness.out.v_sens_ecu_V[HPIN_TPS2];
-        cl->ecu_fnd.adc[ECU_ADC_CLT].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_CLT];
-        cl->ecu_fnd.adc[ECU_ADC_IAT].v_filt_V   = cl->harness.out.v_sens_ecu_V[HPIN_IAT];
-        cl->ecu_fnd.adc[ECU_ADC_VBATT].v_filt_V = cl->harness.out.v_sens_ecu_V[HPIN_VBATT];
-        for (i = 0; i < ECU_ADC_CHANNELS; ++i) {
-            cl->ecu_fnd.out.v_filt_V[i] = cl->ecu_fnd.adc[i].v_filt_V;
-        }
-        cl->sock_next.ecu_fnd_out = cl->ecu_fnd.out;
-    }
-
-    cl_init_1d_runners(cl);
-    cl->sock_cur    = cl->sock_next;
-    cl->initialized = 1;
+    cl_settle_initial_bus(cl, T0);
 }
 
 void sim_cl_set_1d_euler(SimClosedLoop *cl, int32_t enable)
@@ -2923,7 +3457,7 @@ void sim_cl_set_1d_euler(SimClosedLoop *cl, int32_t enable)
         int k;
         double p_in = cl->sock_next.intake_out.p_man_pa;
         double T_in = core_clamp(cl->env.out.T_amb_K +
-                                 0.35 * core_max(cl->sock_next.exh_out.T_comp_out_K - cl->env.out.T_amb_K, 0.0),
+                                 cl->intercooler_bypass * core_max(cl->sock_next.exh_out.T_comp_out_K - cl->env.out.T_amb_K, 0.0),
                                  CORE_T_MIN, 600.0);
         double p_ex = cl->sock_next.exh_out.p_exh_man_pa;
         double T_ex = core_max(cl->sock_next.exh_T_avg_K, 300.0);

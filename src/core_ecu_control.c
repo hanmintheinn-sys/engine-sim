@@ -1,4 +1,5 @@
 #include "core_ecu_control.h"
+#include "core_types.h"
 #include <math.h>
 #include <string.h>
 
@@ -24,18 +25,25 @@ double core_ecuc_lookup_1d(const double *ax, const double *tbl, int n, double x)
     return tbl[n - 1];
 }
 
-double core_ecuc_lookup_2d(const double *ax_y, const double *ax_x,
-                           const double tbl[ECUC_LOAD_BINS][ECUC_RPM_BINS],
-                           double y, double x) {
+double core_ecuc_lookup_2d_n(const double *ax_y, int n_y,
+                             const double *ax_x, int n_x,
+                             const double tbl[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS],
+                             double y, double x) {
     int iy = 0, ix = 0;
     double fy = 0.0, fx = 0.0;
 
+    if (!ax_y || !ax_x || !tbl ||
+        n_y < 2 || n_y > ECUC_MAX_LOAD_BINS ||
+        n_x < 2 || n_x > ECUC_MAX_RPM_BINS) {
+        return 0.0;
+    }
+
     if (y <= ax_y[0]) {
         iy = 0; fy = 0.0;
-    } else if (y >= ax_y[ECUC_LOAD_BINS - 1]) {
-        iy = ECUC_LOAD_BINS - 2; fy = 1.0;
+    } else if (y >= ax_y[n_y - 1]) {
+        iy = n_y - 2; fy = 1.0;
     } else {
-        for (int i = 0; i < ECUC_LOAD_BINS - 1; i++) {
+        for (int i = 0; i < n_y - 1; i++) {
             if (y <= ax_y[i + 1]) {
                 iy = i;
                 double span = ax_y[i + 1] - ax_y[i];
@@ -47,10 +55,10 @@ double core_ecuc_lookup_2d(const double *ax_y, const double *ax_x,
 
     if (x <= ax_x[0]) {
         ix = 0; fx = 0.0;
-    } else if (x >= ax_x[ECUC_RPM_BINS - 1]) {
-        ix = ECUC_RPM_BINS - 2; fx = 1.0;
+    } else if (x >= ax_x[n_x - 1]) {
+        ix = n_x - 2; fx = 1.0;
     } else {
-        for (int j = 0; j < ECUC_RPM_BINS - 1; j++) {
+        for (int j = 0; j < n_x - 1; j++) {
             if (x <= ax_x[j + 1]) {
                 ix = j;
                 double span = ax_x[j + 1] - ax_x[j];
@@ -69,6 +77,50 @@ double core_ecuc_lookup_2d(const double *ax_y, const double *ax_x,
     return v0 + fy * (v1 - v0);
 }
 
+double core_ecuc_lookup_2d(const double *ax_y, const double *ax_x,
+                           const double tbl[ECUC_MAX_LOAD_BINS][ECUC_MAX_RPM_BINS],
+                           double y, double x) {
+    return core_ecuc_lookup_2d_n(ax_y, ECUC_LOAD_BINS, ax_x, ECUC_RPM_BINS, tbl, y, x);
+}
+
+int core_ecuc_validate_cfg(const EcuCtrlCfg *cfg) {
+    if (!cfg) return (int)SIM_ERR_CONFIG;
+    if (cfg->n_cyl < 1 || cfg->n_cyl > 16) return (int)SIM_ERR_CONFIG;
+    if (cfg->n_rpm_bins < 2 || cfg->n_rpm_bins > ECUC_MAX_RPM_BINS) return (int)SIM_ERR_CONFIG;
+    if (cfg->n_load_bins < 2 || cfg->n_load_bins > ECUC_MAX_LOAD_BINS) return (int)SIM_ERR_CONFIG;
+    if (cfg->n_vbat_bins < 2 || cfg->n_vbat_bins > ECUC_MAX_VBAT_BINS) return (int)SIM_ERR_CONFIG;
+    if (!isfinite(cfg->V_cyl_disp_m3) || cfg->V_cyl_disp_m3 <= 0.0) return (int)SIM_ERR_CONFIG;
+    if (!isfinite(cfg->afr_stoich) || cfg->afr_stoich <= 1.0) return (int)SIM_ERR_CONFIG;
+    if (!isfinite(cfg->inj_flow_ref_kgs) || cfg->inj_flow_ref_kgs <= 0.0) return (int)SIM_ERR_CONFIG;
+    if (!isfinite(cfg->p_rail_ref_pa) || cfg->p_rail_ref_pa <= 0.0) return (int)SIM_ERR_CONFIG;
+
+    for (int j = 0; j < cfg->n_rpm_bins; j++) {
+        if (!isfinite(cfg->rpm_axis[j])) return (int)SIM_ERR_CONFIG;
+        if (j > 0 && cfg->rpm_axis[j] <= cfg->rpm_axis[j - 1]) return (int)SIM_ERR_CONFIG;
+    }
+    for (int i = 0; i < cfg->n_load_bins; i++) {
+        if (!isfinite(cfg->load_axis_pa[i])) return (int)SIM_ERR_CONFIG;
+        if (i > 0 && cfg->load_axis_pa[i] <= cfg->load_axis_pa[i - 1]) return (int)SIM_ERR_CONFIG;
+    }
+    for (int i = 0; i < cfg->n_load_bins; i++) {
+        for (int j = 0; j < cfg->n_rpm_bins; j++) {
+            if (!isfinite(cfg->ve_map[i][j]) || cfg->ve_map[i][j] <= 0.0 ||
+                !isfinite(cfg->ign_adv_map[i][j])) {
+                return (int)SIM_ERR_CONFIG;
+            }
+        }
+    }
+    for (int i = 0; i < cfg->n_vbat_bins; i++) {
+        if (!isfinite(cfg->vbat_axis_V[i]) ||
+            !isfinite(cfg->dwell_table_s[i]) || cfg->dwell_table_s[i] < 0.0 ||
+            !isfinite(cfg->inj_dead_table_s[i]) || cfg->inj_dead_table_s[i] < 0.0) {
+            return (int)SIM_ERR_CONFIG;
+        }
+        if (i > 0 && cfg->vbat_axis_V[i] <= cfg->vbat_axis_V[i - 1]) return (int)SIM_ERR_CONFIG;
+    }
+    return 0;
+}
+
 void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     if (!st) return;
     memset(st, 0, sizeof(*st));
@@ -76,6 +128,9 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     EcuCtrlCfg *c = &st->cfg;
     c->eng_type      = eng_type;
     c->n_cyl         = 4;
+    c->n_rpm_bins    = ECUC_RPM_BINS;
+    c->n_load_bins   = ECUC_LOAD_BINS;
+    c->n_vbat_bins   = ECUC_VBAT_BINS;
     c->V_cyl_disp_m3 = 5.0e-4; /* 500 cc per cylinder (2.0L I4) */
 
     static const double rpm_def[ECUC_RPM_BINS]   = {600.0, 1200.0, 2000.0, 3500.0, 5000.0, 6500.0};
@@ -100,8 +155,10 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
 
     memcpy(c->rpm_axis,         rpm_def,  sizeof(rpm_def));
     memcpy(c->load_axis_pa,     load_def, sizeof(load_def));
-    memcpy(c->ve_map,           ve_def,   sizeof(ve_def));
-    memcpy(c->ign_adv_map,      adv_def,  sizeof(adv_def));
+    for (int i = 0; i < ECUC_LOAD_BINS; i++) {
+        memcpy(c->ve_map[i],      ve_def[i],  sizeof(ve_def[i]));
+        memcpy(c->ign_adv_map[i], adv_def[i], sizeof(adv_def[i]));
+    }
     memcpy(c->vbat_axis_V,      vbat_def, sizeof(vbat_def));
     memcpy(c->dwell_table_s,    dwl_def,  sizeof(dwl_def));
     memcpy(c->inj_dead_table_s, dead_def, sizeof(dead_def));
@@ -211,7 +268,11 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
     }
 
     /* 3. 2D VE Map & Speed-Density Trapped Air Mass */
-    double ve = core_ecuc_lookup_2d(c->load_axis_pa, c->rpm_axis, c->ve_map, p_map, rpm);
+    int n_load = (c->n_load_bins >= 2 && c->n_load_bins <= ECUC_MAX_LOAD_BINS) ? c->n_load_bins : ECUC_LOAD_BINS;
+    int n_rpm  = (c->n_rpm_bins  >= 2 && c->n_rpm_bins  <= ECUC_MAX_RPM_BINS)  ? c->n_rpm_bins  : ECUC_RPM_BINS;
+    int n_vbat = (c->n_vbat_bins >= 2 && c->n_vbat_bins <= ECUC_MAX_VBAT_BINS) ? c->n_vbat_bins : ECUC_VBAT_BINS;
+
+    double ve = core_ecuc_lookup_2d_n(c->load_axis_pa, n_load, c->rpm_axis, n_rpm, c->ve_map, p_map, rpm);
     double m_air_cyl = ve * (p_map * c->V_cyl_disp_m3) / (ECUC_R_AIR * T_iat);
 
     /* 4. Target Lambda & Closed-Loop O2 STFT / LTFT */
@@ -271,7 +332,7 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
         double flow_scale = sqrt(p_rail_eff / (c->p_rail_ref_pa > 1.0e4 ? c->p_rail_ref_pa : 3.5e5));
         double mdot_inj   = c->inj_flow_ref_kgs * flow_scale;
         double dead_s     = core_ecuc_lookup_1d(c->vbat_axis_V, c->inj_dead_table_s,
-                                                ECUC_VBAT_BINS, v_batt);
+                                                n_vbat, v_batt);
         inj_pw_s = dead_s + ((mdot_inj > 1e-9) ? (m_fuel_cmd / mdot_inj) : 0.0);
     }
 
@@ -284,9 +345,9 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
         if (st->knock_retard_deg < 0.0) st->knock_retard_deg = 0.0;
     }
 
-    double base_adv = core_ecuc_lookup_2d(c->load_axis_pa, c->rpm_axis, c->ign_adv_map, p_map, rpm);
+    double base_adv = core_ecuc_lookup_2d_n(c->load_axis_pa, n_load, c->rpm_axis, n_rpm, c->ign_adv_map, p_map, rpm);
     double ign_adv  = ecuc_clamp(base_adv - st->knock_retard_deg, -5.0, 45.0);
-    double dwell_s  = core_ecuc_lookup_1d(c->vbat_axis_V, c->dwell_table_s, ECUC_VBAT_BINS, v_batt);
+    double dwell_s  = core_ecuc_lookup_1d(c->vbat_axis_V, c->dwell_table_s, n_vbat, v_batt);
     int32_t spk_en  = (c->eng_type == ECUC_ENG_SI_GASOLINE) && in->sync_ok && !st->rev_cut_latched;
 
     /* 7. Turbo Wastegate Boost PID (wg_cmd: 0=closed/spool, 1=open/bleed) */

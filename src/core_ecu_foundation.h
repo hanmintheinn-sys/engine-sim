@@ -81,6 +81,9 @@ typedef struct {
     int32_t _pad0;
     double  cmp_ref_rise_deg;  /* deg crank [0, 720), expected CMP rise (<0 disables) */
     double  cmp_corr_tol_deg;  /* deg crank, max phase error before P0016   */
+    double  oil_min_diag_pa;   /* Pa, minimum oil pressure threshold (75000)*/
+    double  t_overheat_diag_K; /* K, coolant overheat DTC threshold (383.15)*/
+    double  p_overboost_diag_pa;/* Pa, overboost DTC threshold (235000)     */
 } EcuCfg;
 
 typedef struct {

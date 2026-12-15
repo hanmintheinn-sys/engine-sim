@@ -2,6 +2,11 @@
 // Zero per-frame GC allocations; exposes exact _wasm_* + HEAPF64/HEAPF32 API.
 
 const SIM5_MAGIC = 0x53494D35;
+const HMPA_MAGIC = 0x484D5041;
+const PROFILE_ABI_VERSION = 1;
+const PROFILE_POD_SIZE = 7472;
+const CMD_CL_APPLY_PROFILE = 22;
+const SIM_ERR_CONFIG = (1 << 25);
 const TRACE_CAP = 1024;
 const TRACE_STRIDE = 16;
 const SCOPE_CAP = 2048;
@@ -18,6 +23,7 @@ const OFF_RUN_IN_CELLS = 218112; // 16 * 32 * 4 = 2048 B
 const OFF_RUN_EX_CELLS = 220160; // 16 * 32 * 4 = 2048 B
 const BM_STATE_LEN = 16;
 const OFF_BM_STATE = 222208;     // 16 * 4 = 64 B
+const OFF_PROFILE_POD = 222272;  // 7472 B staging POD buffer
 const HEAP_BYTES   = 262144;   // 256 KB single static linear buffer
 
 export function createNativeWsModule(wsUrl, timeoutMs = 800) {
@@ -69,6 +75,31 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     let prevAudioWIdx = 0;
     let lastCtrlSig = '';
     let lastLegacySig = '';
+    let lastProfileRc = 0;
+    let lastProfileErr = 0;
+    let profileReqSeq = 1;
+    const pendingProfileAcks = new Map();
+    const profileTxBuf = new Uint8Array(24 + PROFILE_POD_SIZE);
+    const profileTxDv = new DataView(profileTxBuf.buffer);
+
+    function sendProfileFrame(seed = 1) {
+      if (ws.readyState !== WebSocket.OPEN) {
+        lastProfileRc = SIM_ERR_CONFIG;
+        lastProfileErr = 1;
+        return null;
+      }
+      const seq = (profileReqSeq++) >>> 0 || 1;
+      profileTxBuf.fill(0, 0, 24);
+      profileTxBuf[0] = CMD_CL_APPLY_PROFILE;
+      profileTxDv.setUint32(4, (seed >>> 0) || 1, true);
+      profileTxDv.setUint32(8, seq, true);
+      profileTxDv.setUint32(12, PROFILE_POD_SIZE, true);
+      profileTxBuf.set(new Uint8Array(heapBuf, OFF_PROFILE_POD, PROFILE_POD_SIZE), 24);
+      lastCtrlSig = '';
+      lastLegacySig = '';
+      ws.send(profileTxBuf.buffer);
+      return seq;
+    }
 
     function clearRings() {
       HEAPF64.fill(0.0, OFF_POSE >>> 3, (OFF_TRACE >>> 3) + TRACE_CAP * TRACE_STRIDE);
@@ -150,6 +181,31 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_cl_step_scope_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
       _wasm_cl_step_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
       _wasm_cl_step_tick: () => { sendCmd(19, 0, 0, 0, 0, 5.0e-5, 0.0); return 0; },
+
+      /* EngineProfilePOD staging & atomic upload */
+      _wasm_get_profile_pod_ptr: () => OFF_PROFILE_POD,
+      _wasm_get_profile_pod_size: () => PROFILE_POD_SIZE,
+      _wasm_get_profile_abi_version: () => PROFILE_ABI_VERSION,
+      _wasm_get_last_profile_err: () => lastProfileErr | 0,
+      _wasm_apply_profile_pod_seed: (seed) => (sendProfileFrame(seed) !== null ? 0 : SIM_ERR_CONFIG),
+      _wasm_apply_profile_pod: () => (sendProfileFrame(1) !== null ? 0 : SIM_ERR_CONFIG),
+      _ws_get_last_profile_rc: () => lastProfileRc | 0,
+      _ws_apply_profile_pod: (seed = 1) => new Promise((res) => {
+        const seq = sendProfileFrame(seed);
+        if (seq === null) {
+          res({ rc: SIM_ERR_CONFIG, errField: 1 });
+          return;
+        }
+        const ackTimer = setTimeout(() => {
+          if (pendingProfileAcks.delete(seq)) {
+            res({ rc: SIM_ERR_CONFIG, errField: 0 });
+          }
+        }, 2000);
+        pendingProfileAcks.set(seq, (ack) => {
+          clearTimeout(ackTimer);
+          res(ack);
+        });
+      }),
 
       _wasm_sim_init: (layout, fuelMode, seed) => {
         lastCtrlSig = '';
@@ -354,6 +410,10 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     };
 
     ws.onclose = () => {
+      for (const [, resolveAck] of pendingProfileAcks) {
+        resolveAck({ rc: SIM_ERR_CONFIG, errField: 0 });
+      }
+      pendingProfileAcks.clear();
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -363,6 +423,22 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
 
     ws.onmessage = (ev) => {
       const ab = ev.data;
+      if (ab instanceof ArrayBuffer && ab.byteLength === 16) {
+        const dv16 = new DataView(ab);
+        if (dv16.getUint32(0, true) === HMPA_MAGIC) {
+          const reqSeq = dv16.getUint32(4, true);
+          const rc = dv16.getInt32(8, true);
+          const errField = dv16.getInt32(12, true);
+          lastProfileRc = rc;
+          lastProfileErr = errField;
+          const resolveAck = pendingProfileAcks.get(reqSeq);
+          if (resolveAck) {
+            pendingProfileAcks.delete(reqSeq);
+            resolveAck({ rc, errField });
+          }
+          return;
+        }
+      }
       if (!(ab instanceof ArrayBuffer) || ab.byteLength < 1936) return;
 
       const u32 = new Uint32Array(ab, 0, 20);
