@@ -348,30 +348,7 @@ export class PhysicsPoseMapper {
             this.runnerExPa[k] = bridge._wasm_get_runner_ex_p ? bridge._wasm_get_runner_ex_p(k) : 101325.0;
 
             // Exact joint positions & kinematic closure residual verification
-            const thK = theta + this.pinPhase[k] - this.bankAngle[k];
-            const cpLx = r * Math.sin(thK);
-            const cpLy = r * Math.cos(thK);
-            this.crankPinLocalX[k] = cpLx;
-            this.crankPinLocalY[k] = cpLy;
-
-            // Bank frame rotation Rz(-bank): x_eng = x_loc*cos(b) + y_loc*sin(b), y_eng = -x_loc*sin(b) + y_loc*cos(b)
-            const cb = this.bankCos[k];
-            const sb = this.bankSin[k];
-            const zK = this.zPos[k];
-            this.crankPinWorldX[k] = cpLx * cb + cpLy * sb;
-            this.crankPinWorldY[k] = -cpLx * sb + cpLy * cb;
-            this.crankPinWorldZ[k] = zK;
-
-            this.wristPinWorldX[k] = e * cb + yP * sb;
-            this.wristPinWorldY[k] = -e * sb + yP * cb;
-            this.wristPinWorldZ[k] = zK;
-
-            // Conrod big-end from wristpin + Rz(phi)*(0, -L): (e + L*sin(phi), yP - L*cos(phi))
-            const beLx = e + L * Math.sin(phi);
-            const beLy = yP - L * Math.cos(phi);
-            const err = Math.hypot(beLx - cpLx, beLy - cpLy);
-            this.closureErrM[k] = err;
-            if (err > maxErr) maxErr = err;
+            maxErr = this._computeCylJoints(k, theta, yP, phi, maxErr);
         }
         this.maxClosureErrM = maxErr;
         // Read C99 Balancer Shafts, Dynamic CG & 6-DOF Mount State (when active)
@@ -416,6 +393,124 @@ export class PhysicsPoseMapper {
         this._updateRunnerWaveCells(bridge);
         this.packWaveTextureRgba();
         return this;
+    }
+
+    _computeCylJoints(k, theta, yP, phi, maxErr) {
+        const r = this.crankRM;
+        const L = this.conrodLM;
+        const e = this.ePinM;
+
+        const thK = theta + this.pinPhase[k] - this.bankAngle[k];
+        const cpLx = r * Math.sin(thK);
+        const cpLy = r * Math.cos(thK);
+        this.crankPinLocalX[k] = cpLx;
+        this.crankPinLocalY[k] = cpLy;
+
+        const cb = this.bankCos[k];
+        const sb = this.bankSin[k];
+        const zK = this.zPos[k];
+        this.crankPinWorldX[k] = cpLx * cb + cpLy * sb;
+        this.crankPinWorldY[k] = -cpLx * sb + cpLy * cb;
+        this.crankPinWorldZ[k] = zK;
+
+        this.wristPinWorldX[k] = e * cb + yP * sb;
+        this.wristPinWorldY[k] = -e * sb + yP * cb;
+        this.wristPinWorldZ[k] = zK;
+
+        const beLx = e + L * Math.sin(phi);
+        const beLy = yP - L * Math.cos(phi);
+        const err = Math.hypot(beLx - cpLx, beLy - cpLy);
+        this.closureErrM[k] = err;
+        return err > maxErr ? err : maxErr;
+    }
+
+    /**
+     * Read-only update from Layer 5 interpolated sample produced by PhysicsStateBuffer.
+     * Zero per-frame allocations.
+     */
+    updateFromSample(sample, bridge = null, _dt = 0.016) {
+        if (!sample || !sample.valid) return this;
+        const n = this.nCyl;
+        const theta = Number.isFinite(sample.thetaCrank) ? sample.thetaCrank : 0.0;
+        const thetaRatio = Number.isFinite(sample.thetaCrankUnwrapped) ? sample.thetaCrankUnwrapped : theta;
+
+        this.thetaCrank = theta;
+        this.crankRotZ = -theta;
+        this.flywheelRotZ = -(sample.flywheelRad !== undefined ? sample.flywheelRad : theta);
+        this.camRotZ = -(sample.camInRad !== undefined ? sample.camInRad : 0.5 * theta);
+        this.idlerRotZ = -thetaRatio * (0.036 / 0.025);
+        this.acPulleyRotZ = -thetaRatio * 1.2;
+        this.beltOffsetU = (thetaRatio * 0.22) % 1.0;
+
+        this.acEngaged = sample.acEngaged | 0;
+        if (this.acEngaged) {
+            this.acClutchRotZ = -thetaRatio * 1.2;
+            this.acClutchAxialZ += (-0.0028 - this.acClutchAxialZ) * 0.35;
+        } else {
+            this.acClutchAxialZ += (0.0 - this.acClutchAxialZ) * 0.25;
+        }
+
+        this.turboRotZ = -(sample.turboRad !== undefined ? sample.turboRad : 0.0);
+        this.rpm = sample.rpm;
+        this.turboRpm = sample.turboRpm;
+        this.mapPa = sample.mapPa;
+        this.pBoostPa = sample.pBoostPa;
+        this.flags = sample.flags >>> 0;
+        this.milOn = sample.milOn | 0;
+        this.limpHome = sample.limpHome | 0;
+        this.tCoolantK = sample.tCoolantK;
+        this.tHeadK = sample.tHeadK;
+        this.tBlockK = sample.tBlockK;
+        this.tOilK = sample.tOilK;
+        this.exhTempK = sample.exhTempK;
+        this.crankTorqueNm = sample.crankTorqueNm;
+        this.knockFlag = sample.knockFlag | 0;
+        this.opacityPct = sample.opacityPct;
+
+        this.hasC99Bm = Boolean(sample.hasC99Bm);
+        this.mountX = sample.mountX;
+        this.mountY = sample.mountY;
+        this.mountZ = sample.mountZ;
+        this.mountPitchX = sample.mountPitchX;
+        this.mountYawY = sample.mountYawY;
+        this.mountRollZ = sample.mountRollZ;
+        this.dcgX = sample.dcgX;
+        this.dcgY = sample.dcgY;
+        this.dcgZ = sample.dcgZ;
+        this.balRotL = -(sample.balRotL || 0.0);
+        this.balRotR = -(sample.balRotR || 0.0);
+        this.vibRmsMs2 = sample.vibRmsMs2;
+        this.balMode = sample.balMode | 0;
+        this.balActive = sample.balActive | 0;
+
+        let maxErr = 0.0;
+        for (let k = 0; k < n; k++) {
+            const yP = sample.pistonY[k];
+            const phi = sample.rodAngleZ[k];
+            this.pistonY[k] = yP;
+            this.rodAngleZ[k] = phi;
+            this.valveInLift[k] = sample.valveInLift[k];
+            this.valveExLift[k] = sample.valveExLift[k];
+            this.pCylBar[k] = sample.pCylBar[k];
+            this.tCylK[k] = sample.tCylK[k];
+            this.sparkOn[k] = sample.sparkOn[k];
+            this.injOn[k] = sample.injOn[k];
+            this.runnerInPa[k] = sample.runnerInPa[k];
+            this.runnerExPa[k] = sample.runnerExPa[k];
+            maxErr = this._computeCylJoints(k, theta, yP, phi, maxErr);
+        }
+        this.maxClosureErrM = maxErr;
+        if (bridge) {
+            this._updateRunnerWaveCells(bridge);
+            this.packWaveTextureRgba();
+        }
+        return this;
+    }
+
+    updateFromStateBuffer(stateBuffer, alpha = 1.0, bridge = null) {
+        if (!stateBuffer) return this;
+        const sample = stateBuffer.sampleInterpolated(alpha);
+        return this.updateFromSample(sample, bridge);
     }
 
     _updateRunnerWaveCells(bridge) {

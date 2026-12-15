@@ -70,8 +70,14 @@ void core_harness_init_default(HarnessState *st) {
     init_sens_wire(&c->sens[HPIN_CLT],   HPIN_CLT,   100.0, 2200.0, 5.0, 0,  5.5);
     init_sens_wire(&c->sens[HPIN_IAT],   HPIN_IAT,   100.0, 2200.0, 5.0, 0,  5.5);
     init_sens_wire(&c->sens[HPIN_O2],    HPIN_O2,    500.0,    0.0, 0.0, 0,  5.5);
-    init_sens_wire(&c->sens[HPIN_KNOCK], HPIN_KNOCK, 500.0,    0.0, 0.0, 1, 12.0);
-    init_sens_wire(&c->sens[HPIN_VBATT], HPIN_VBATT,  50.0,    0.0, 0.0, 0, 24.0);
+    init_sens_wire(&c->sens[HPIN_KNOCK],   HPIN_KNOCK,   500.0,    0.0, 0.0, 1, 12.0);
+    init_sens_wire(&c->sens[HPIN_VBATT],   HPIN_VBATT,    50.0,    0.0, 0.0, 0, 24.0);
+    init_sens_wire(&c->sens[HPIN_OIL_P],   HPIN_OIL_P,   100.0,    0.0, 0.0, 0,  5.5);
+    init_sens_wire(&c->sens[HPIN_RAIL_P],  HPIN_RAIL_P,  100.0,    0.0, 0.0, 0,  5.5);
+    init_sens_wire(&c->sens[HPIN_BOOST_P], HPIN_BOOST_P, 100.0,    0.0, 0.0, 0,  5.5);
+    init_sens_wire(&c->sens[HPIN_APP1],    HPIN_APP1,    200.0,    0.0, 0.0, 0,  5.5);
+    init_sens_wire(&c->sens[HPIN_APP2],    HPIN_APP2,    200.0,    0.0, 0.0, 0,  5.5);
+    init_sens_wire(&c->sens[HPIN_DPF_DP],  HPIN_DPF_DP,  100.0,    0.0, 0.0, 0,  5.5);
 
     /* Actuator wires: ECU -> Engine */
     init_act_wire(&c->act[HPACT_INJ1],    HPACT_INJ1,    1.0e-6, 12.0);
@@ -82,6 +88,13 @@ void core_harness_init_default(HarnessState *st) {
     init_act_wire(&c->act[HPACT_SCV],     HPACT_SCV,     1.0e-6,  3.5);
     init_act_wire(&c->act[HPACT_LP_PUMP], HPACT_LP_PUMP, 2.5e-6,  2.2);
     init_act_wire(&c->act[HPACT_STARTER], HPACT_STARTER, 2.5e-6,  1.2);
+    for (int k = 1; k < 16; k++) {
+        int pin_inj = core_harness_inj_pin(k);
+        int pin_ign = core_harness_ign_pin(k);
+        init_act_wire(&c->act[pin_inj], pin_inj, 1.0e-6, 12.0);
+        init_act_wire(&c->act[pin_ign], pin_ign, 1.5e-6,  0.6);
+    }
+    init_act_wire(&c->act[HPACT_PRV], HPACT_PRV, 1.0e-6, 3.5);
 }
 
 void core_harness_swap_sens_pins(HarnessState *st, int pin_a, int pin_b) {
@@ -192,10 +205,90 @@ void core_harness_step(HarnessState *st, const HarnessSocketIn *in, double dt_s)
                   v_gnd_off, -1.0, in->v_batt_V, T_K, dt_s);
         o->v_act_eng_V[i] = st->act_st[i].v_out_V;
         o->i_act_eng_A[i] = st->act_st[i].i_wire_A;
+        double d_cmd = hr_clamp(in->pwm_duty_ecu[src_idx], 0.0, 1.0);
+        WireFaultType flt = c->act[i].fault;
+        if (flt == WIRE_FAULT_OPEN || flt == WIRE_FAULT_SHORT_GND) {
+            o->duty_act_eng[i] = 0.0;
+        } else if (flt == WIRE_FAULT_SHORT_VBATT) {
+            o->duty_act_eng[i] = 1.0;
+        } else if (flt == WIRE_FAULT_HIGH_RES) {
+            double r_l = (c->act[i].r_load_Ohm > 1e-4) ? c->act[i].r_load_Ohm : 10.0;
+            double att = r_l / (r_l + st->act_st[i].r_wire_Ohm);
+            o->duty_act_eng[i] = d_cmd * hr_clamp(att, 0.0, 1.0);
+        } else {
+            o->duty_act_eng[i] = d_cmd;
+        }
         P_tot += st->act_st[i].P_loss_W;
     }
 
     o->r_gnd_strap_Ohm = r_gnd;
     o->v_gnd_offset_V  = v_gnd_off;
     o->P_total_loss_W  = P_tot;
+}
+
+static double eval_fast_wire_steady(const HarnessWireCfg *w,
+                                    double v_src_raw,
+                                    double v_gnd_off,
+                                    double gnd_sign,
+                                    double v_batt_V,
+                                    int apply_clamp) {
+    double v_src = w->is_differential ? v_src_raw : (v_src_raw + gnd_sign * v_gnd_off);
+    double v_out;
+    if (w->fault == WIRE_FAULT_SHORT_GND) {
+        v_out = 0.0;
+    } else if (w->fault == WIRE_FAULT_SHORT_VBATT) {
+        v_out = v_batt_V;
+    } else {
+        double g_load = (w->r_load_Ohm > 1.0e-4) ? (1.0 / w->r_load_Ohm) : 0.0;
+        double g_pull = (w->r_pull_Ohm > 1.0e-4) ? (1.0 / w->r_pull_Ohm) : 0.0;
+        if (w->fault == WIRE_FAULT_OPEN) {
+            v_out = ((g_load + g_pull) > 1.0e-12) ? ((w->v_pull_V * g_pull) / (g_load + g_pull)) : 0.0;
+        } else {
+            double r_cu  = core_harness_copper_R(w->length_m, w->area_m2, 313.15);
+            double r_w   = r_cu + w->r_contact_Ohm + ((w->fault == WIRE_FAULT_HIGH_RES) ? w->r_corroded_Ohm : 0.0);
+            double r_src = (w->r_src_Ohm > 1.0e-4) ? w->r_src_Ohm : 1.0e-4;
+            double g_ser = 1.0 / (r_src + r_w);
+            double g_tot = g_ser + g_load + g_pull;
+            v_out = (g_tot > 1.0e-12) ? ((v_src * g_ser + w->v_pull_V * g_pull) / g_tot) : 0.0;
+        }
+    }
+    if (apply_clamp && w->v_clamp_hi_V > w->v_clamp_lo_V) {
+        v_out = hr_clamp(v_out, w->v_clamp_lo_V, w->v_clamp_hi_V);
+    }
+    return v_out;
+}
+
+double core_harness_eval_fast_sens(const HarnessState *st, int pin,
+                                   const double v_src_arr[HARNESS_SENS_COUNT],
+                                   double v_gnd_off, double v_batt_V) {
+    if (!st || !v_src_arr) return 0.0;
+    if (pin < 0 || pin >= HARNESS_SENS_COUNT) pin = 0;
+    const HarnessWireCfg *w = &st->cfg.sens[pin];
+    int src_idx = w->pin_map;
+    if (src_idx < 0 || src_idx >= HARNESS_SENS_COUNT) src_idx = pin;
+    return eval_fast_wire_steady(w, v_src_arr[src_idx], v_gnd_off, +1.0, v_batt_V, 1);
+}
+
+void core_harness_eval_fast_act(const HarnessState *st, int pin,
+                                const double v_act_ecu[HARNESS_ACT_COUNT],
+                                int cmd_ecu, double v_gnd_off, double v_batt_V,
+                                double *out_v_eng_V, int *out_cmd_eng) {
+    double v_eng = 0.0;
+    int cmd_eng = 0;
+    if (st && v_act_ecu) {
+        if (pin < 0 || pin >= HARNESS_ACT_COUNT) pin = 0;
+        const HarnessWireCfg *w = &st->cfg.act[pin];
+        int src_idx = w->pin_map;
+        if (src_idx < 0 || src_idx >= HARNESS_ACT_COUNT) src_idx = pin;
+        v_eng = eval_fast_wire_steady(w, v_act_ecu[src_idx], v_gnd_off, -1.0, v_batt_V, 0);
+        if (w->fault == WIRE_FAULT_OPEN || w->fault == WIRE_FAULT_SHORT_GND) {
+            cmd_eng = 0;
+        } else if (w->fault == WIRE_FAULT_SHORT_VBATT) {
+            cmd_eng = (v_eng > 4.0) ? 1 : (cmd_ecu ? 1 : 0);
+        } else {
+            cmd_eng = cmd_ecu ? 1 : 0;
+        }
+    }
+    if (out_v_eng_V) *out_v_eng_V = v_eng;
+    if (out_cmd_eng) *out_cmd_eng = cmd_eng;
 }

@@ -50,6 +50,7 @@ CORE_SRCS := \
 	src/sil_bus.c \
 	src/sil_registry.c src/sil_faults.c \
 	src/sensor/sensor_core.c \
+	src/actuator/actuator_core.c \
 	src/sim_orchestrator.c
 
 WASM_SRCS := $(CORE_SRCS) src/wasm_bridge.c
@@ -66,6 +67,7 @@ TEST_5C_BIN := $(BUILD_DIR)/test_phase5c_closed_loop
 TEST_WSA_BIN := $(BUILD_DIR)/test_workstream_a
 TEST_BM_BIN := $(BUILD_DIR)/test_balance_mount
 TEST_M2_BIN := $(BUILD_DIR)/test_m2_engine_spec
+TEST_M3_BIN := $(BUILD_DIR)/test_m3_state_purity
 SERVER_BIN  := $(BUILD_DIR)/engine_ws_server
 TEST_P_OBJ  := $(BUILD_DIR)/test_p_series.o
 TEST_T_OBJ  := $(BUILD_DIR)/test_t_series.o
@@ -78,9 +80,10 @@ TEST_5C_OBJ := $(BUILD_DIR)/test_phase5c_closed_loop.o
 TEST_WSA_OBJ := $(BUILD_DIR)/test_workstream_a.o
 TEST_BM_OBJ := $(BUILD_DIR)/test_balance_mount.o
 TEST_M2_OBJ := $(BUILD_DIR)/test_m2_engine_spec.o
+TEST_M3_OBJ := $(BUILD_DIR)/test_m3_state_purity.o
 BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
 SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
-DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d) $(TEST_M2_OBJ:.o=.d) $(M1_UNIT_OBJS:.o=.d) $(ACTUATOR_OBJ:.o=.d)
+DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d) $(TEST_M2_OBJ:.o=.d) $(TEST_M3_OBJ:.o=.d) $(M1_UNIT_OBJS:.o=.d)
 
 M1_UNIT_NAMES := \
 	test_actuator_4c \
@@ -114,9 +117,9 @@ M1_UNIT_OBJS := $(patsubst %,$(BUILD_DIR)/%.o,$(M1_UNIT_NAMES))
 M1_UNIT_BINS := $(patsubst %,$(BUILD_DIR)/%,$(M1_UNIT_NAMES))
 ACTUATOR_OBJ := $(BUILD_DIR)/actuator/actuator_core.o
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all test_m3_c test_m3 test_m3_all
 
-all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN) $(TEST_M2_BIN)
+all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN) $(TEST_M2_BIN) $(TEST_M3_BIN)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -158,6 +161,9 @@ $(TEST_BM_OBJ): tests/test_balance_mount.c | $(BUILD_DIR)
 $(TEST_M2_OBJ): tests/test_m2_engine_spec.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(TEST_M3_OBJ): tests/test_m3_state_purity.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(TEST_P_BIN): $(CORE_OBJS) $(TEST_P_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
@@ -189,6 +195,9 @@ $(TEST_BM_BIN): $(CORE_OBJS) $(TEST_BM_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 $(TEST_M2_BIN): $(CORE_OBJS) $(TEST_M2_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_M3_BIN): $(CORE_OBJS) $(TEST_M3_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 
@@ -301,7 +310,7 @@ test: all
 
 wasm: $(WASM_OUT)
 
-$(WASM_OUT): $(WASM_SRCS) $(wildcard src/*.h src/sensor/*.h)
+$(WASM_OUT): $(WASM_SRCS) $(wildcard src/*.h src/sensor/*.h src/actuator/*.h)
 	@mkdir -p web
 	$(EMCC) $(WASM_CFLAGS) $(WASM_SRCS) $(WASM_LDFLAGS) -o $@
 
@@ -348,7 +357,7 @@ test_balance: test_balance_mount
 $(M1_UNIT_OBJS): $(BUILD_DIR)/%.o: tests/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(M1_UNIT_BINS): $(BUILD_DIR)/%: $(CORE_OBJS) $(ACTUATOR_OBJ) $(BUILD_DIR)/%.o
+$(M1_UNIT_BINS): $(BUILD_DIR)/%: $(CORE_OBJS) $(BUILD_DIR)/%.o
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 test_m1_units: $(M1_UNIT_BINS)
@@ -382,6 +391,17 @@ test_m2_c: $(TEST_M2_BIN)
 test_m2: test_m2_c server wasm
 	node tests/test_m2_spec_pipeline.mjs /tmp/engine_ws_server
 
+test_m3_c: $(TEST_M3_BIN)
+	@if [ -x ./$(TEST_M3_BIN) ]; then \
+		./$(TEST_M3_BIN); \
+	else \
+		cp $(TEST_M3_BIN) /tmp/test_m3_state_purity && chmod +x /tmp/test_m3_state_purity && \
+		/tmp/test_m3_state_purity; \
+	fi
+
+test_m3: test_m3_c server wasm
+	node tests/test_m3_state_contract.mjs /tmp/engine_ws_server
+
 test_m1_all: all server wasm
 	$(MAKE) audit
 	$(MAKE) test
@@ -392,3 +412,5 @@ test_m1_all: all server wasm
 	python3 verification/verify_phase3_5c.py
 
 test_m2_all: test_m1_all
+
+test_m3_all: test_m2_all test_m3

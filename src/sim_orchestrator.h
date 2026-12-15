@@ -2,6 +2,7 @@
 #define SIM_ORCHESTRATOR_H
 
 #include "core_types.h"
+#include "core_state_contract.h"
 #include "core_pipe1d.h"
 #include "core_thermo.h"
 #include "core_comb.h"
@@ -458,6 +459,27 @@ typedef struct {
     double                run_ex_diam_m;
     double                run_ex_roughness_m;
     double                run_ex_wall_temp_K;
+
+    /* Layer 4 Knock Bandpass & Short-VBATT DC-Rail Guard */
+    double                ecu_knock_dc_V;
+    double                ecu_knock_rail_s;
+
+    /* Layer 5 Canonical Snapshot & Event Contract State (DR-004) */
+    uint64_t              tick_prev_u64;
+    uint64_t              tick_curr_u64;
+    double                t_prev_s;
+    double                t_curr_s;
+    PoseFrame             pose_prev[KIN_MAX_CYL];
+    BalanceMountState     bm_prev;
+    SimEventRing          events;
+    uint8_t               evt_prev_dtc[ECU_DTC_MAX];
+    int8_t                evt_prev_mil;
+    int8_t                evt_prev_limp;
+    int8_t                evt_prev_sync;
+    int8_t                evt_prev_cfl_sat;
+    int8_t                evt_prev_knock;
+    int8_t                _pad_evt[1];
+
     int32_t               has_active_profile;
     int32_t               _pad_prof0;
     EngineProfilePOD      active_profile;
@@ -491,5 +513,8 @@ void sim_cl_swap_harness_sens_pins(SimClosedLoop *cl, HarnessSensPin a, HarnessS
 void sim_cl_set_engine_fault(SimClosedLoop *cl, SimClEngineFaultId fault_id, double value);
 void sim_cl_set_balancer_enabled(SimClosedLoop *cl, int32_t enabled);
 void sim_cl_clear_dtcs(SimClosedLoop *cl);
+uint32_t sim_cl_event_count(const SimClosedLoop *cl);
+const SimEvent *sim_cl_event_get(const SimClosedLoop *cl, uint32_t idx);
+void sim_cl_event_clear(SimClosedLoop *cl);
 
 #endif /* SIM_ORCHESTRATOR_H */

@@ -8,16 +8,24 @@
  * Strict SI Units (rad, rad/s, V, s) + Zero-Malloc + Decoupled Socket Links
  * ============================================================================ */
 
-#define ECU_ADC_CHANNELS 6
+#define ECU_ADC_CHANNELS 14
 #define ECU_DTC_MAX      18
 
 typedef enum {
-    ECU_ADC_MAP   = 0,
-    ECU_ADC_TPS1  = 1,
-    ECU_ADC_TPS2  = 2,
-    ECU_ADC_CLT   = 3,
-    ECU_ADC_IAT   = 4,
-    ECU_ADC_VBATT = 5
+    ECU_ADC_MAP     = 0,
+    ECU_ADC_TPS1    = 1,
+    ECU_ADC_TPS2    = 2,
+    ECU_ADC_CLT     = 3,
+    ECU_ADC_IAT     = 4,
+    ECU_ADC_VBATT   = 5,
+    ECU_ADC_O2      = 6,
+    ECU_ADC_OIL_P   = 7,
+    ECU_ADC_RAIL_P  = 8,
+    ECU_ADC_BOOST_P = 9,
+    ECU_ADC_DPF_DP  = 10,
+    ECU_ADC_APP1    = 11,
+    ECU_ADC_APP2    = 12,
+    ECU_ADC_KNOCK   = 13
 } EcuAdcId;
 
 #ifndef CORE_ECU_H
@@ -60,7 +68,8 @@ enum {
     ECU_DIAG_EN_BOOST    = (1u << 4),
     ECU_DIAG_EN_IGN      = (1u << 5),
     ECU_DIAG_EN_INJ      = (1u << 6),
-    ECU_DIAG_EN_DPF      = (1u << 7)
+    ECU_DIAG_EN_DPF      = (1u << 7),
+    ECU_DIAG_EN_APP      = (1u << 8)
 };
 
 typedef enum {
@@ -84,6 +93,8 @@ typedef struct {
     double  oil_min_diag_pa;   /* Pa, minimum oil pressure threshold (75000)*/
     double  t_overheat_diag_K; /* K, coolant overheat DTC threshold (383.15)*/
     double  p_overboost_diag_pa;/* Pa, overboost DTC threshold (235000)     */
+    double  p_rail_sens_max_pa;/* Pa, rail transducer 4.5V full-scale       */
+    double  dpf_k_clean_diag;  /* Pa/(kg/s)^2, clean DPF expected dP coeff  */
 } EcuCfg;
 
 typedef struct {
@@ -140,22 +151,20 @@ typedef struct {
 } EcuCpuState;
 
 /* Decoupled Socket Link — Inputs from Hardware/Sensor Sockets */
+/* Decoupled Socket Link — Pure Electrical / ADC & ECU-Internal Inputs */
 typedef struct {
-    int32_t  ckp_dig;                      /* 0/1 digital CKP from Schmitt  */
-    int32_t  cmp_dig;                      /* 0/1 digital CMP Hall/VR       */
-    uint16_t adc_raw[ECU_ADC_CHANNELS];    /* 12-bit ADC inputs             */
-    int32_t  kick_wdt;                     /* 1 = normal software WDT kick  */
-    uint32_t diag_en_mask;                 /* Bitmask of ECU_DIAG_EN_*      */
-    int32_t  is_diesel;                    /* 1 = CI diesel, 0 = SI gasoline*/
-    int32_t  ign_pri_fault;                /* 1 = Ignition primary fault    */
-    int32_t  inj_ckt_fault;                /* 1 = Injector circuit fault    */
-    int32_t  dpf_clogged_flag;             /* 1 = DPF soot blockage active  */
-    double   v_o2_V;                       /* V, O2 sensor ECU input        */
-    double   p_oil_pa;                     /* Pa, Oil gallery pressure      */
-    double   p_rail_pa;                    /* Pa, Fuel rail pressure        */
-    double   p_rail_tgt_pa;                /* Pa, Fuel rail pressure target */
-    double   p_boost_pa;                   /* Pa, Manifold boost abs press  */
-    double   T_clt_K;                      /* K, Coolant temp (when ADC ok) */
+    int32_t  ckp_dig;                      /* 0/1 digital CKP from Schmitt     */
+    int32_t  cmp_dig;                      /* 0/1 digital CMP Hall/VR          */
+    uint16_t adc_raw[ECU_ADC_CHANNELS];    /* 12-bit ADC inputs                */
+    int32_t  kick_wdt;                     /* 1 = normal software WDT kick     */
+    uint32_t diag_en_mask;                 /* Bitmask of ECU_DIAG_EN_*         */
+    int32_t  is_diesel;                    /* 1 = CI diesel, 0 = SI gasoline   */
+    int32_t  ign_shunt_fault;              /* 1 = ECU low-side IGBT shunt fault*/
+    int32_t  inj_shunt_fault;              /* 1 = ECU inj driver shunt fault   */
+    double   v_ign_shunt_V;                /* V, ECU coil low-side shunt sense */
+    double   v_inj_shunt_V;                /* V, ECU injector driver sense     */
+    double   p_rail_tgt_pa;                /* Pa, ECU internal rail setpoint   */
+    double   mdot_exh_est_kgs;             /* kg/s, ECU speed-density flow est */
 } EcuSocketIn;
 
 /* Decoupled Socket Link — Outputs to Actuators / Telemetry / OBD */

@@ -85,6 +85,10 @@ typedef struct {
     double  limp_etc_max;         /* -, limp-home throttle ceiling (0.25)     */
     double  limp_boost_max_pa;    /* Pa (abs), limp-home boost cap (1.15 bar) */
     double  limp_rail_max_pa;     /* Pa, limp-home CRDI rail cap (600 bar)    */
+
+    /* ECU NVM Crank / Cylinder Firing Geometry Calibration */
+    double  ckp_tdc_offset_deg;   /* deg, CKP gap-to-Cyl0-TDC NVM offset      */
+    double  fire_offset_deg[16];  /* deg [0, 720), per-cyl firing offsets     */
 } EcuCtrlCfg;
 
 /* Decoupled Socket Link — Inputs from ECU Foundation & Sensors */

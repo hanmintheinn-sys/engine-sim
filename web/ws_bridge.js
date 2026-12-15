@@ -22,9 +22,16 @@ const RUN_CELL_STRIDE = 32;
 const OFF_RUN_IN_CELLS = 218112; // 16 * 32 * 4 = 2048 B
 const OFF_RUN_EX_CELLS = 220160; // 16 * 32 * 4 = 2048 B
 const BM_STATE_LEN = 16;
-const OFF_BM_STATE = 222208;     // 16 * 4 = 64 B
-const OFF_PROFILE_POD = 222272;  // 7472 B staging POD buffer
-const HEAP_BYTES   = 262144;   // 256 KB single static linear buffer
+const OFF_BM_STATE     = 222208; // 16 * 4 = 64 B
+const OFF_PROFILE_POD  = 222272; // 7472 B staging POD buffer
+const SIM5_VERSION_V2  = 2;
+const OFF_PREV_POSE    = 229744; // 16 * 8 * 8 = 1024 B
+const OFF_PREV_POSE_F32 = 230768; // 16 * 8 * 4 = 512 B
+const OFF_PREV_BM_STATE = 231280; // 16 * 4 = 64 B
+const SIM_EVENT_CAP    = 64;
+const SIM_EVENT_STRIDE = 32;
+const OFF_EVENTS       = 231344; // 64 * 32 = 2048 B (ends 233392)
+const HEAP_BYTES       = 262144; // 256 KB single static linear buffer
 
 export function createNativeWsModule(wsUrl, timeoutMs = 800) {
   return new Promise((resolve, reject) => {
@@ -33,6 +40,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     ws.binaryType = 'arraybuffer';
 
     const heapBuf = new ArrayBuffer(HEAP_BYTES);
+    const HEAPU8  = new Uint8Array(heapBuf);
     const HEAPF64 = new Float64Array(heapBuf);
     const HEAPF32 = new Float32Array(heapBuf);
 
@@ -78,6 +86,11 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     let lastProfileRc = 0;
     let lastProfileErr = 0;
     let profileReqSeq = 1;
+    let tickCurrU64 = 0n;
+    let tickPrevU64 = 0n;
+    let tCurrS = 0.0;
+    let tPrevS = 0.0;
+    let eventCount = 0;
     const pendingProfileAcks = new Map();
     const profileTxBuf = new Uint8Array(24 + PROFILE_POD_SIZE);
     const profileTxDv = new DataView(profileTxBuf.buffer);
@@ -266,6 +279,28 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
         for (let i = 0; i < total; i++) HEAPF32[dstBase + i] = Math.fround(HEAPF64[srcBase + i]);
       },
       _wasm_get_pose_stride: () => hdrU32[8] | 0,
+      _wasm_get_tick_lo: () => Number(tickCurrU64 & 0xFFFFFFFFn) >>> 0,
+      _wasm_get_tick_hi: () => Number((tickCurrU64 >> 32n) & 0xFFFFFFFFn) >>> 0,
+      _wasm_get_tick_u64_f64: () => Number(tickCurrU64),
+      _wasm_get_tick_prev_lo: () => Number(tickPrevU64 & 0xFFFFFFFFn) >>> 0,
+      _wasm_get_tick_prev_hi: () => Number((tickPrevU64 >> 32n) & 0xFFFFFFFFn) >>> 0,
+      _wasm_get_tick_prev_u64_f64: () => Number(tickPrevU64),
+      _wasm_get_t_prev_s: () => tPrevS,
+      _wasm_get_t_curr_s: () => tCurrS,
+      _wasm_get_prev_pose_ptr: () => OFF_PREV_POSE,
+      _wasm_get_prev_pose_f32_ptr: () => {
+        const n = Math.min(16, hdrU32[7] | 0);
+        const s = Math.min(16, hdrU32[8] | 0);
+        const total = n * s;
+        const srcBase = OFF_PREV_POSE >>> 3;
+        const dstBase = OFF_PREV_POSE_F32 >>> 2;
+        for (let i = 0; i < total; i++) HEAPF32[dstBase + i] = Math.fround(HEAPF64[srcBase + i]);
+        return OFF_PREV_POSE_F32;
+      },
+      _wasm_get_prev_bm_state_ptr: () => OFF_PREV_BM_STATE,
+      _wasm_get_event_count: () => eventCount >>> 0,
+      _wasm_get_event_ptr: () => OFF_EVENTS,
+      _wasm_clear_events: () => { eventCount = 0; },
       _wasm_get_active_mode: () => hdrU32[4] | 0,
       _wasm_get_trace_ptr: () => OFF_TRACE + (hdrU32[11] & (TRACE_CAP - 1)) * TRACE_STRIDE * 8,
       _wasm_get_trace_ring_ptr: () => OFF_TRACE,
@@ -379,6 +414,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_sil_get_default_sock_id: (idx) => {
         if (idx >= 0 && idx < 6) return i32Blk[9 + idx];
         if (idx >= 6 && idx < 11) return silExtSockId[idx - 6];
+        if (hdrU32[4] === 1 && idx >= 11 && idx <= 15) return idx;
         return -1;
       },
       _wasm_sil_get_sensor_v: (sockId) => {
@@ -444,7 +480,9 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       const u32 = new Uint32Array(ab, 0, 20);
       if (u32[0] !== SIM5_MAGIC) return;
 
-      const gSeq = u32[3];
+      const simVer     = u32[1];
+      const gSeq       = u32[3];
+      if (simVer !== 1 && simVer !== SIM5_VERSION_V2) return;
       if (settled && pendingInitAcks > 0) {
         if (gSeq === lastGeomSeq) return;
         pendingInitAcks = Math.max(0, pendingInitAcks - 1);
@@ -476,6 +514,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
         lastExecSteps = 0;
         prevScopeWIdx = 0;
         prevAudioWIdx = 0;
+        eventCount = 0;
       } else {
         if (scopeWIdx < prevScopeWIdx) {
           HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_SCOPE >>> 2) + SCOPE_CAP * SCOPE_CH);
@@ -601,14 +640,92 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       }
 
       // 5h. Balance Shaft, Dynamic CG & 6-DOF Mount State -> HEAPF32[OFF_BM_STATE]
+      let hasBm = false;
       if (off + BM_STATE_LEN * 4 <= ab.byteLength) {
         const bmBase = OFF_BM_STATE >>> 2;
         for (let i = 0; i < BM_STATE_LEN; i++) {
           HEAPF32[bmBase + i] = dv.getFloat32(off, true);
           off += 4;
         }
+        hasBm = true;
       } else {
         HEAPF32.fill(0.0, OFF_BM_STATE >>> 2, (OFF_BM_STATE >>> 2) + BM_STATE_LEN);
+      }
+
+      // 5i & 5j. SIM5 v2 Canonical Snapshot Metadata (tick_prev/curr_u64, t_prev/curr_s, prevPose, prevBmState) + SimEvent[]
+      if (simVer >= SIM5_VERSION_V2 && off + 32 <= ab.byteLength) {
+        const rxTickPrev = dv.getBigUint64(off + 0, true);
+        const rxTickCurr = dv.getBigUint64(off + 8, true);
+        const rxTPrev = dv.getFloat64(off + 16, true);
+        const rxTCurr = dv.getFloat64(off + 24, true);
+        off += 32;
+
+        if (Number.isFinite(rxTPrev) && Number.isFinite(rxTCurr) &&
+            rxTPrev >= 0.0 && rxTCurr >= rxTPrev && rxTickCurr >= rxTickPrev) {
+          tickPrevU64 = rxTickPrev;
+          tickCurrU64 = rxTickCurr;
+          tPrevS = rxTPrev;
+          tCurrS = rxTCurr;
+        }
+
+        if (poseBytes > 0 && off + poseBytes <= ab.byteLength) {
+          const prevBase = OFF_PREV_POSE >>> 3;
+          let poseOk = true;
+          for (let i = 0; i < poseCount; i++) {
+            const v = dv.getFloat64(off + i * 8, true);
+            if (!Number.isFinite(v)) {
+              poseOk = false;
+              break;
+            }
+          }
+          if (poseOk) {
+            for (let i = 0; i < poseCount; i++) {
+              HEAPF64[prevBase + i] = dv.getFloat64(off + i * 8, true);
+            }
+          }
+          off += poseBytes;
+        } else {
+          HEAPF64.copyWithin(OFF_PREV_POSE >>> 3, OFF_POSE >>> 3, (OFF_POSE >>> 3) + poseCount);
+        }
+
+        if (hasBm && off + BM_STATE_LEN * 4 <= ab.byteLength) {
+          const prevBmBase = OFF_PREV_BM_STATE >>> 2;
+          for (let i = 0; i < BM_STATE_LEN; i++) {
+            HEAPF32[prevBmBase + i] = dv.getFloat32(off + i * 4, true);
+          }
+          off += BM_STATE_LEN * 4;
+        } else {
+          HEAPF32.copyWithin(OFF_PREV_BM_STATE >>> 2, OFF_BM_STATE >>> 2, (OFF_BM_STATE >>> 2) + BM_STATE_LEN);
+        }
+
+        if (off + 8 <= ab.byteLength) {
+          const rxEvCnt = dv.getUint32(off, true);
+          off += 8;
+          if (rxEvCnt > 0 && rxEvCnt <= SIM_EVENT_CAP && (off + rxEvCnt * SIM_EVENT_STRIDE) <= ab.byteLength) {
+            const rxBytes = rxEvCnt * SIM_EVENT_STRIDE;
+            if (eventCount + rxEvCnt > SIM_EVENT_CAP) {
+              const drop = (eventCount + rxEvCnt) - SIM_EVENT_CAP;
+              if (drop >= eventCount) {
+                eventCount = 0;
+              } else {
+                const keepBytes = (eventCount - drop) * SIM_EVENT_STRIDE;
+                HEAPU8.copyWithin(OFF_EVENTS, OFF_EVENTS + drop * SIM_EVENT_STRIDE, OFF_EVENTS + eventCount * SIM_EVENT_STRIDE);
+                eventCount -= drop;
+                void keepBytes;
+              }
+            }
+            HEAPU8.set(new Uint8Array(ab, off, rxBytes), OFF_EVENTS + eventCount * SIM_EVENT_STRIDE);
+            eventCount += rxEvCnt;
+            off += rxBytes;
+          }
+        }
+      } else {
+        tickPrevU64 = BigInt(u32[9] >>> 0);
+        tickCurrU64 = tickPrevU64;
+        tPrevS = f64Blk[6];
+        tCurrS = tPrevS;
+        HEAPF64.copyWithin(OFF_PREV_POSE >>> 3, OFF_POSE >>> 3, (OFF_POSE >>> 3) + poseCount);
+        HEAPF32.copyWithin(OFF_PREV_BM_STATE >>> 2, OFF_BM_STATE >>> 2, (OFF_BM_STATE >>> 2) + BM_STATE_LEN);
       }
 
       if (!settled) {

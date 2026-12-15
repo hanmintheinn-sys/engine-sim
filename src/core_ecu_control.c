@@ -210,6 +210,13 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     c->limp_etc_max      = 0.25;
     c->limp_boost_max_pa = 1.15e5;
     c->limp_rail_max_pa  = 6.0e7; /* 600 bar */
+    c->ckp_tdc_offset_deg = 0.0;
+    {
+        static const double def_4cyl[4] = {0.0, 180.0, 540.0, 360.0};
+        for (int k = 0; k < 16; k++) {
+            c->fire_offset_deg[k] = (k < 4) ? def_4cyl[k] : fmod((double)k * (720.0 / 16.0), 720.0);
+        }
+    }
 }
 
 void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {

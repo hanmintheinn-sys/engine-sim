@@ -324,8 +324,9 @@ console.log(`  G4 (Zero-Alloc Hot-Path 10k)  : ${elapsedMs.toFixed(1)} ms (${usP
     const rotL = rigI4.pivots.balL.rotation.z;
     const rotR = rigI4.pivots.balR.rotation.z;
     assert(Math.abs(rotL) > 0.1 && Math.abs(rotR) > 0.1, 'G7 balancer shafts not rotating');
-    assert(Math.abs(rotL + rotR) < 1e-4 || Math.abs((rotL + rotR) % (2 * Math.PI)) < 1e-3,
-        `G7 twin 2x shafts not counter-rotating: rotL=${rotL} rotR=${rotR}`);
+    const balSumErr = Math.abs((rotL + rotR) - Math.round((rotL + rotR) / (2 * Math.PI)) * (2 * Math.PI));
+    assert(balSumErr < 1e-4,
+        `G7 twin 2x shafts not counter-rotating: rotL=${rotL} rotR=${rotR} sumErr=${balSumErr}`);
 
     const dirL = restL.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rotL);
     const dirR = restR.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rotR);

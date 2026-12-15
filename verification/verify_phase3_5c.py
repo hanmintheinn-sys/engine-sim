@@ -54,7 +54,7 @@ def main() -> int:
     assert not bench_missing_c, f"phase5c_bench.html missing in C exports: {bench_missing_c}"
     assert not bench_missing_ws, f"phase5c_bench.html missing in ws_bridge.js: {bench_missing_ws}"
 
-    # 2. Verify SIM5 fixed binary frame layout (bytes)
+    # 2. Verify SIM5 fixed binary frame layout (bytes) & SIM5_VERSION = 2 (v2)
     hdr_bytes = 20 * 4
     i32_bytes = 48 * 4
     f64_bytes = 64 * 8
@@ -62,6 +62,11 @@ def main() -> int:
     fixed_total = hdr_bytes + i32_bytes + f64_bytes + cyl_bytes
     assert fixed_total == 1936, f"Expected 1936, got {fixed_total}"
     assert "byteLength < 1936" in ws_bridge_js, "ws_bridge.js must validate >= 1936 B"
+    m_ver = re.search(r"#define\s+SIM5_VERSION\s+(\d+)u?", ws_server_c)
+    assert m_ver and int(m_ver.group(1)) == 2, f"Expected SIM5_VERSION == 2, got {m_ver.group(1) if m_ver else None}"
+    assert "SIM5_VERSION_V2  = 2" in ws_bridge_js or "SIM5_VERSION_V2 = 2" in ws_bridge_js, "ws_bridge.js missing SIM5_VERSION_V2 = 2"
+    state_buf_js = read("web/physics_state_buffer.js")
+    assert "PhysicsStateBuffer" in state_buf_js and "sampleInterpolated" in state_buf_js
 
     # 3. Verify CMD_* opcodes 1..22
     cmds = re.findall(r"(CMD_[A-Z0-9_]+)\s*=\s*(\d+)", ws_server_c)
@@ -92,7 +97,7 @@ def main() -> int:
         f"Phase 3-5C Doc/Parity Check PASS: "
         f"wasm_exports={len(exports_c)}, ws_methods={len(ws_methods)}, "
         f"app_calls={len(app_syms)} (missing=0), bench_calls={len(bench_syms)} (missing=0), "
-        f"SIM5_fixed={fixed_total}B, CMD_opcodes={len(cmds)}, DTC_slots={len(dtcs)}, CL_FAULT={len(faults)}"
+        f"SIM5_v2_fixed={fixed_total}B, CMD_opcodes={len(cmds)}, DTC_slots={len(dtcs)}, CL_FAULT={len(faults)}"
     )
     return 0
 

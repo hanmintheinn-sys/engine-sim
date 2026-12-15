@@ -16,6 +16,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "core_engine_profile.h"
+#include "core_state_contract.h"
 
 /* Bridge API implemented in src/wasm_bridge.c (linked natively) */
 extern int           wasm_sim_init(int layout, int fuel_mode, uint32_t seed);
@@ -147,9 +148,23 @@ extern int           wasm_get_profile_abi_version(void);
 extern int           wasm_get_last_profile_err(void);
 extern int           wasm_apply_profile_pod(void);
 extern int           wasm_apply_profile_pod_seed(uint32_t seed);
+extern uint32_t      wasm_get_tick_lo(void);
+extern uint32_t      wasm_get_tick_hi(void);
+extern double        wasm_get_tick_u64_f64(void);
+extern uint32_t      wasm_get_tick_prev_lo(void);
+extern uint32_t      wasm_get_tick_prev_hi(void);
+extern double        wasm_get_tick_prev_u64_f64(void);
+extern double        wasm_get_t_prev_s(void);
+extern double        wasm_get_t_curr_s(void);
+extern const double *wasm_get_prev_pose_ptr(void);
+extern const float  *wasm_get_prev_pose_f32_ptr(void);
+extern const float  *wasm_get_prev_bm_state_ptr(void);
+extern uint32_t      wasm_get_event_count(void);
+extern const SimEvent *wasm_get_event_ptr(void);
+extern void          wasm_clear_events(void);
 
 #define SIM5_MAGIC          0x53494D35u
-#define SIM5_VERSION        1u
+#define SIM5_VERSION        2u
 #define HMPA_MAGIC          0x484D5041u
 #define MAX_CYL_SLOTS       16
 #define MAX_HTTP_SLOTS      8
@@ -388,11 +403,17 @@ static void ws_close_client(void)
     g_ws_rx_len = 0u;
 }
 
-/* ---------- Binary Frame Packer (SIM5 v1) ---------- */
+/* ---------- Binary Frame Packer (SIM5 v2) ---------- */
 static void put_u32(uint8_t *dst, size_t *off, uint32_t v)
 {
     memcpy(dst + *off, &v, 4u);
     *off += 4u;
+}
+
+static void put_u64(uint8_t *dst, size_t *off, uint64_t v)
+{
+    memcpy(dst + *off, &v, 8u);
+    *off += 8u;
 }
 
 static void put_i32(uint8_t *dst, size_t *off, int32_t v)
@@ -415,17 +436,28 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     uint32_t audio_widx, audio_delta, audio_len;
     uint32_t scope_widx, scope_delta, scope_cap, scope_ch;
     const double *pose_ptr;
+    const double *prev_pose_ptr;
     const double *trace_ptr;
     const float  *audio_ptr;
     const float  *scope_ptr;
+    const float  *bm_ptr;
+    const float  *prev_bm_ptr;
+    const SimEvent *ev_ptr;
     int      sock_ids[11];
     int      dtc_max;
+    int      n_run_cells;
+    int      bm_len;
+    uint32_t ev_cnt;
+    uint64_t tick_curr_u64, tick_prev_u64;
+    double   t_curr_s, t_prev_s;
+    size_t   pose_bytes, trace_bytes, scope_bytes, audio_bytes;
+    size_t   dtc_ext_bytes, sil_ext_bytes, run_bytes, bm_bytes;
+    size_t   sec5i_bytes, sec5j_bytes, total_bytes;
 
     if (g_ws_fd < 0) {
         return 0;
     }
 
-    int      n_run_cells;
     wasm_pack_runner_cells_f32();
     n_run_cells = wasm_get_runner_cell_count();
     if (n_run_cells < 0) n_run_cells = 0;
@@ -434,11 +466,11 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     if (dtc_max < 8) dtc_max = 8;
     if (dtc_max > 32) dtc_max = 32;
 
-    n_cyl   = wasm_get_n_cyl();
+    n_cyl = wasm_get_n_cyl();
     if (n_cyl < 1) n_cyl = 1;
     if (n_cyl > MAX_CYL_SLOTS) n_cyl = MAX_CYL_SLOTS;
     pstride = wasm_get_pose_stride();
-    if (pstride < 1 || pstride > 32) pstride = 10;
+    if (pstride < 1 || pstride > 32) pstride = 8;
 
     trace_cnt    = wasm_get_trace_sample_count();
     trace_latest = (uint32_t)wasm_get_trace_latest_idx();
@@ -447,7 +479,6 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     trace_delta  = trace_cnt - g_last_trace_count;
     if (trace_delta > MAX_TRACE_DELTA) trace_delta = MAX_TRACE_DELTA;
     if (trace_delta > trace_cap) trace_delta = trace_cap;
-    g_last_trace_count = trace_cnt;
 
     audio_widx  = wasm_get_audio_write_idx();
     audio_len   = (uint32_t)wasm_get_audio_ring_len();
@@ -455,7 +486,6 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     audio_delta = audio_widx - g_last_audio_idx;
     if (audio_delta > MAX_AUDIO_DELTA) audio_delta = MAX_AUDIO_DELTA;
     if (audio_delta > audio_len) audio_delta = audio_len;
-    g_last_audio_idx = audio_widx;
 
     scope_widx  = wasm_cl_get_scope_write_idx();
     scope_cap   = (uint32_t)wasm_cl_get_scope_cap();
@@ -465,8 +495,54 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     scope_delta = scope_widx - g_last_scope_idx;
     if (scope_delta > MAX_SCOPE_DELTA) scope_delta = MAX_SCOPE_DELTA;
     if (scope_delta > scope_cap) scope_delta = scope_cap;
-    g_last_scope_idx = scope_widx;
 
+    pose_ptr      = wasm_get_pose_ptr();
+    prev_pose_ptr = wasm_get_prev_pose_ptr();
+    trace_ptr     = wasm_get_trace_ring_ptr();
+    scope_ptr     = wasm_cl_get_scope_ptr();
+    audio_ptr     = wasm_get_audio_ring_ptr();
+    wasm_pack_bm_state_f32();
+    bm_len        = wasm_get_bm_state_len();
+    bm_ptr        = wasm_get_bm_state_ptr();
+    prev_bm_ptr   = wasm_get_prev_bm_state_ptr();
+    ev_cnt        = wasm_get_event_count();
+    if (ev_cnt > SIM_EVENT_RING_CAP) ev_cnt = SIM_EVENT_RING_CAP;
+    ev_ptr        = (ev_cnt > 0u) ? wasm_get_event_ptr() : NULL;
+    if (!ev_ptr) ev_cnt = 0u;
+
+    tick_curr_u64 = ((uint64_t)wasm_get_tick_hi() << 32) | (uint64_t)wasm_get_tick_lo();
+    tick_prev_u64 = ((uint64_t)wasm_get_tick_prev_hi() << 32) | (uint64_t)wasm_get_tick_prev_lo();
+    t_prev_s      = wasm_get_t_prev_s();
+    t_curr_s      = wasm_get_t_curr_s();
+
+    pose_bytes    = (pose_ptr != NULL) ? ((size_t)n_cyl * (size_t)pstride * sizeof(double)) : 0u;
+    trace_bytes   = (trace_ptr != NULL && trace_delta > 0u) ? ((size_t)trace_delta * 16u * sizeof(double)) : 0u;
+    scope_bytes   = (scope_ptr != NULL && scope_delta > 0u) ? ((size_t)scope_delta * (size_t)scope_ch * sizeof(float)) : 0u;
+    audio_bytes   = (audio_ptr != NULL && audio_delta > 0u) ? ((size_t)audio_delta * sizeof(float)) : 0u;
+    dtc_ext_bytes = (dtc_max > 8) ? ((size_t)(dtc_max - 8) * 12u) : 0u;
+    sil_ext_bytes = 80u;
+    {
+        int stride = wasm_get_runner_cell_stride();
+        const float *in_cells = wasm_get_runner_in_cells_ptr();
+        const float *ex_cells = wasm_get_runner_ex_cells_ptr();
+        run_bytes = (n_run_cells > 0 && in_cells && ex_cells && stride >= n_run_cells)
+                    ? ((size_t)n_cyl * (size_t)n_run_cells * 2u * sizeof(float)) : 0u;
+    }
+    bm_bytes      = (bm_ptr && prev_bm_ptr && bm_len == 16) ? 64u : 0u;
+    sec5i_bytes   = 32u + ((prev_pose_ptr != NULL) ? pose_bytes : 0u) + bm_bytes;
+    sec5j_bytes   = 8u + (size_t)ev_cnt * sizeof(SimEvent);
+    total_bytes   = SIM5_FIXED_BYTES + pose_bytes + trace_bytes + scope_bytes + audio_bytes +
+                    dtc_ext_bytes + sil_ext_bytes + run_bytes + bm_bytes +
+                    sec5i_bytes + sec5j_bytes;
+
+    /* Single upfront total-packet byte-budget guard (fail-closed, zero partial writes) */
+    if (total_bytes > WS_TX_BUF_CAP) {
+        return -1;
+    }
+
+    g_last_trace_count = trace_cnt;
+    g_last_audio_idx   = audio_widx;
+    g_last_scope_idx   = scope_widx;
     g_seq++;
 
     /* 1. Header (20 x uint32 = 80 bytes) */
@@ -574,101 +650,102 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     for (k = 0; k < MAX_CYL_SLOTS; ++k) put_i32(g_ws_tx, &off, k < n_cyl ? wasm_cl_get_cyl_inj(k)     : 0);
 
     /* 5. Variable-Length Trailing Arrays */
-    pose_ptr = wasm_get_pose_ptr();
-    {
-        size_t pose_bytes = (size_t)n_cyl * (size_t)pstride * sizeof(double);
-        if (pose_ptr && off + pose_bytes <= WS_TX_BUF_CAP) {
-            memcpy(g_ws_tx + off, pose_ptr, pose_bytes);
-            off += pose_bytes;
-        }
+    if (pose_bytes > 0u) {
+        memcpy(g_ws_tx + off, pose_ptr, pose_bytes);
+        off += pose_bytes;
     }
 
-    trace_ptr = wasm_get_trace_ring_ptr();
-    if (trace_ptr && trace_delta > 0u) {
+    if (trace_bytes > 0u) {
         uint32_t j;
         for (j = 0u; j < trace_delta; ++j) {
             uint32_t slot = (trace_latest + 1u + trace_cap - trace_delta + j) % trace_cap;
             size_t   rec_bytes = 16u * sizeof(double);
-            if (off + rec_bytes <= WS_TX_BUF_CAP) {
-                memcpy(g_ws_tx + off, trace_ptr + (size_t)slot * 16u, rec_bytes);
-                off += rec_bytes;
-            }
+            memcpy(g_ws_tx + off, trace_ptr + (size_t)slot * 16u, rec_bytes);
+            off += rec_bytes;
         }
     }
 
-    scope_ptr = wasm_cl_get_scope_ptr();
-    if (scope_ptr && scope_delta > 0u) {
+    if (scope_bytes > 0u) {
         uint32_t j;
         for (j = 0u; j < scope_delta; ++j) {
             uint32_t slot = (scope_widx - scope_delta + j) % scope_cap;
             size_t   s_bytes = (size_t)scope_ch * sizeof(float);
-            if (off + s_bytes <= WS_TX_BUF_CAP) {
-                memcpy(g_ws_tx + off, scope_ptr + (size_t)slot * (size_t)scope_ch, s_bytes);
-                off += s_bytes;
-            }
+            memcpy(g_ws_tx + off, scope_ptr + (size_t)slot * (size_t)scope_ch, s_bytes);
+            off += s_bytes;
         }
     }
 
-    audio_ptr = wasm_get_audio_ring_ptr();
-    if (audio_ptr && audio_delta > 0u) {
+    if (audio_bytes > 0u) {
         uint32_t j;
         for (j = 0u; j < audio_delta; ++j) {
             uint32_t slot = (audio_widx - audio_delta + j) % audio_len;
-            if (off + sizeof(float) <= WS_TX_BUF_CAP) {
-                memcpy(g_ws_tx + off, &audio_ptr[slot], sizeof(float));
-                off += sizeof(float);
-            }
+            memcpy(g_ws_tx + off, &audio_ptr[slot], sizeof(float));
+            off += sizeof(float);
         }
     }
 
     /* 5e. Extended OBD-II DTC table (slots 8 .. dtc_max - 1) */
-    for (i = 8; i < dtc_max && off + 12u <= WS_TX_BUF_CAP; ++i) {
+    for (i = 8; i < dtc_max; ++i) {
         put_i32(g_ws_tx, &off, wasm_cl_get_dtc_status(i));
         put_i32(g_ws_tx, &off, wasm_cl_get_dtc_debounce(i));
         put_i32(g_ws_tx, &off, wasm_cl_get_dtc_pcode(i));
     }
 
     /* 5f. Extended SIL sensors (indices 6 .. 10: 5 v + 5 aux1 doubles) */
-    if (off + 80u <= WS_TX_BUF_CAP) {
-        for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_v(sock_ids[i]));
-        for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_aux1(sock_ids[i]));
-    }
+    for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_v(sock_ids[i]));
+    for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_aux1(sock_ids[i]));
 
     /* 5g. 1D Euler Runner cell-by-cell pressures (n_cyl * n_run_cells * 2 float32) */
-    if (n_run_cells > 0) {
+    if (run_bytes > 0u) {
         int stride = wasm_get_runner_cell_stride();
         const float *in_cells = wasm_get_runner_in_cells_ptr();
         const float *ex_cells = wasm_get_runner_ex_cells_ptr();
-        size_t need = (size_t)n_cyl * (size_t)n_run_cells * 2u * sizeof(float);
-        if (in_cells && ex_cells && stride >= n_run_cells && off + need <= WS_TX_BUF_CAP) {
-            size_t row_bytes = (size_t)n_run_cells * sizeof(float);
-            for (k = 0; k < n_cyl; ++k) {
-                memcpy(g_ws_tx + off, &in_cells[k * stride], row_bytes);
-                off += row_bytes;
-            }
-            for (k = 0; k < n_cyl; ++k) {
-                memcpy(g_ws_tx + off, &ex_cells[k * stride], row_bytes);
-                off += row_bytes;
-            }
+        size_t row_bytes = (size_t)n_run_cells * sizeof(float);
+        for (k = 0; k < n_cyl; ++k) {
+            memcpy(g_ws_tx + off, &in_cells[k * stride], row_bytes);
+            off += row_bytes;
+        }
+        for (k = 0; k < n_cyl; ++k) {
+            memcpy(g_ws_tx + off, &ex_cells[k * stride], row_bytes);
+            off += row_bytes;
         }
     }
 
     /* 5h. Balance Shaft, Dynamic CG & 6-DOF Mount State (16 float32 = 64 B) */
-    {
-        int bm_len;
-        const float *bm_ptr;
-        wasm_pack_bm_state_f32();
-        bm_len = wasm_get_bm_state_len();
-        bm_ptr = wasm_get_bm_state_ptr();
-        if (bm_ptr && bm_len == 16 && off + 64u <= WS_TX_BUF_CAP) {
-            memcpy(g_ws_tx + off, bm_ptr, 64u);
-            off += 64u;
-        }
+    if (bm_bytes == 64u) {
+        memcpy(g_ws_tx + off, bm_ptr, 64u);
+        off += 64u;
     }
 
-    if (ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
+    /* 5i. SIM5 v2 Canonical Snapshot Metadata (tick_prev/curr_u64, t_prev/curr_s) + prevPose + prevBmState */
+    put_u64(g_ws_tx, &off, tick_prev_u64);
+    put_u64(g_ws_tx, &off, tick_curr_u64);
+    put_f64(g_ws_tx, &off, t_prev_s);
+    put_f64(g_ws_tx, &off, t_curr_s);
+    if (prev_pose_ptr != NULL && pose_bytes > 0u) {
+        memcpy(g_ws_tx + off, prev_pose_ptr, pose_bytes);
+        off += pose_bytes;
+    }
+    if (bm_bytes == 64u) {
+        memcpy(g_ws_tx + off, prev_bm_ptr, 64u);
+        off += 64u;
+    }
+
+    /* 5j. SIM5 v2 Discrete SimEvent[] Batch */
+    put_u32(g_ws_tx, &off, ev_cnt);
+    put_u32(g_ws_tx, &off, 0u);
+    if (ev_cnt > 0u && ev_ptr != NULL) {
+        size_t ev_bytes = (size_t)ev_cnt * sizeof(SimEvent);
+        memcpy(g_ws_tx + off, ev_ptr, ev_bytes);
+        off += ev_bytes;
+    }
+
+    if (off != total_bytes || ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
         ws_close_client();
         return -1;
+    }
+    if (ev_cnt > 0u) {
+        wasm_clear_events();
     }
     return 0;
 }

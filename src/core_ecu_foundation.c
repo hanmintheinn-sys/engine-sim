@@ -22,6 +22,8 @@ void core_ecu_init_default(EcuFoundationState *st) {
     c->oil_min_diag_pa     = 75000.0;
     c->t_overheat_diag_K   = 383.15;
     c->p_overboost_diag_pa = 235000.0;
+    c->p_rail_sens_max_pa  = 5.0e5;
+    c->dpf_k_clean_diag    = 3.5e5;
 
     for (int i = 0; i < ECU_ADC_CHANNELS; i++) {
         st->adc[i].v_min_V  = 0.15;
@@ -32,6 +34,27 @@ void core_ecu_init_default(EcuFoundationState *st) {
     st->adc[ECU_ADC_VBATT].v_min_V  = 2.0;
     st->adc[ECU_ADC_VBATT].v_max_V  = 4.5;
     st->adc[ECU_ADC_VBATT].v_filt_V = 3.45;
+
+    /* Piezo knock sensor rests at 0.0 V DC */
+    st->adc[ECU_ADC_KNOCK].v_min_V  = -0.05;
+    st->adc[ECU_ADC_KNOCK].v_max_V  = 4.95;
+    st->adc[ECU_ADC_KNOCK].v_filt_V = 0.0;
+}
+
+static double ecu_fnd_clamp(double x, double lo, double hi) {
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
+
+static double ecu_decode_clt_ntc_K(double v_ecu) {
+    /* Invert HPIN_CLT harness divider (r_src=100, r_pull=2200, v_pull=5V; B=3435, R0=2200 @ 298.15K) */
+    const double frac_src  = 2200.0 / 2300.0;
+    const double bias_pull = 5.0 * (100.0 / 2300.0);
+    double v_ntc = ecu_fnd_clamp((v_ecu - bias_pull) / frac_src, 0.05, 4.95);
+    double r_ntc = 2200.0 * v_ntc / fmax(5.0 - v_ntc, 0.05);
+    double inv_T = (1.0 / 298.15) + log(fmax(r_ntc, 1.0) / 2200.0) / 3435.0;
+    return (inv_T > 1e-6) ? ecu_fnd_clamp(1.0 / inv_T, 220.0, 450.0) : 298.15;
 }
 
 void core_ecu_clear_dtcs(EcuFoundationState *st) {
@@ -181,6 +204,13 @@ static void ecu_run_diag_10ms(EcuFoundationState *st, const EcuSocketIn *in) {
     int tps_fault  = (fabs(tps_sum - 5.0) > 0.45) ||
                      st->adc[ECU_ADC_TPS1].fault_range ||
                      st->adc[ECU_ADC_TPS2].fault_range;
+    if (in->diag_en_mask & ECU_DIAG_EN_APP) {
+        double app_sum = st->adc[ECU_ADC_APP1].v_filt_V + st->adc[ECU_ADC_APP2].v_filt_V;
+        int app_fault  = (fabs(app_sum - 5.0) > 0.45) ||
+                         st->adc[ECU_ADC_APP1].fault_range ||
+                         st->adc[ECU_ADC_APP2].fault_range;
+        tps_fault = tps_fault || app_fault;
+    }
     ecu_update_dtc(st, DTC_TPS_CORR, tps_fault, 1);
 
     if (st->cfg.cmp_ref_rise_deg >= 0.0) {
@@ -192,46 +222,63 @@ static void ecu_run_diag_10ms(EcuFoundationState *st, const EcuSocketIn *in) {
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_O2) {
-        int o2_bad = (in->v_o2_V < 0.25 || in->v_o2_V > 4.75) ? 1 : 0;
+        double v_o2 = st->adc[ECU_ADC_O2].v_filt_V;
+        int o2_bad = (v_o2 < 0.25 || v_o2 > 4.75 || st->adc[ECU_ADC_O2].fault_range) ? 1 : 0;
         ecu_update_dtc(st, DTC_O2_FAULT, o2_bad, 0);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_RAIL) {
+        double p_max_r = (st->cfg.p_rail_sens_max_pa > 1.0e4)
+                         ? st->cfg.p_rail_sens_max_pa
+                         : (in->is_diesel ? 2.0e8 : 5.0e5);
+        double p_rail_meas = ecu_fnd_clamp((st->adc[ECU_ADC_RAIL_P].v_filt_V - 0.5) / 4.0, 0.0, 1.0) * p_max_r;
         int rail_low = (st->sync.mode == ECU_SYNC_FULL_720 && st->sync.rpm > 450.0 &&
                         st->diag.run_time_s >= 0.50 && in->p_rail_tgt_pa > 5.0e4 &&
-                        in->p_rail_pa < 0.65 * in->p_rail_tgt_pa) ? 1 : 0;
+                        (p_rail_meas < 0.65 * in->p_rail_tgt_pa ||
+                         st->adc[ECU_ADC_RAIL_P].fault_range)) ? 1 : 0;
         ecu_update_dtc(st, DTC_RAIL_PRESS_LOW, rail_low, 0);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_OIL) {
-        double oil_min = (st->cfg.oil_min_diag_pa > 0.0) ? st->cfg.oil_min_diag_pa : 75000.0;
+        double oil_min    = (st->cfg.oil_min_diag_pa > 0.0) ? st->cfg.oil_min_diag_pa : 75000.0;
+        double p_oil_meas = ecu_fnd_clamp((st->adc[ECU_ADC_OIL_P].v_filt_V - 0.5) / 4.0, 0.0, 1.0) * 8.0e5;
         int oil_low = (st->sync.mode == ECU_SYNC_FULL_720 && st->sync.rpm > 450.0 &&
-                       st->diag.run_time_s >= 0.50 && in->p_oil_pa < oil_min) ? 1 : 0;
+                       st->diag.run_time_s >= 0.50 &&
+                       (p_oil_meas < oil_min || st->adc[ECU_ADC_OIL_P].fault_range)) ? 1 : 0;
         ecu_update_dtc(st, DTC_OIL_PRESS_LOW, oil_low, 1);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_OVERHEAT) {
         double t_ov = (st->cfg.t_overheat_diag_K > 250.0) ? st->cfg.t_overheat_diag_K : 383.15;
-        int clt_hot = (!st->adc[ECU_ADC_CLT].fault_range && in->T_clt_K >= t_ov) ? 1 : 0;
+        double T_clt_meas = ecu_decode_clt_ntc_K(st->adc[ECU_ADC_CLT].v_filt_V);
+        int clt_hot = (!st->adc[ECU_ADC_CLT].fault_range && T_clt_meas >= t_ov) ? 1 : 0;
         ecu_update_dtc(st, DTC_CLT_OVERTEMP, clt_hot, 1);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_BOOST) {
         double p_ob = (st->cfg.p_overboost_diag_pa > 1.0e5) ? st->cfg.p_overboost_diag_pa : 235000.0;
-        int overboost = (st->sync.rpm > 1200.0 && in->p_boost_pa > p_ob) ? 1 : 0;
+        double p_boost_meas = 20000.0 + ecu_fnd_clamp((st->adc[ECU_ADC_BOOST_P].v_filt_V - 0.5) / 4.0, 0.0, 1.0) * 380000.0;
+        int overboost = (st->sync.rpm > 1200.0 &&
+                         (p_boost_meas > p_ob || st->adc[ECU_ADC_BOOST_P].fault_range)) ? 1 : 0;
         ecu_update_dtc(st, DTC_OVERBOOST, overboost, 1);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_IGN) {
-        ecu_update_dtc(st, DTC_IGN_PRIMARY, in->ign_pri_fault ? 1 : 0, 0);
+        ecu_update_dtc(st, DTC_IGN_PRIMARY, in->ign_shunt_fault ? 1 : 0, 0);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_INJ) {
-        ecu_update_dtc(st, DTC_INJ_CIRCUIT, in->inj_ckt_fault ? 1 : 0, 0);
+        ecu_update_dtc(st, DTC_INJ_CIRCUIT, in->inj_shunt_fault ? 1 : 0, 0);
     }
 
     if (in->diag_en_mask & ECU_DIAG_EN_DPF) {
-        int dpf_clog = (in->is_diesel && in->dpf_clogged_flag) ? 1 : 0;
+        double dp_dpf_meas = ecu_fnd_clamp((st->adc[ECU_ADC_DPF_DP].v_filt_V - 0.5) / 4.0, 0.0, 1.0) * 50000.0;
+        double k_clean = (st->cfg.dpf_k_clean_diag > 0.0) ? st->cfg.dpf_k_clean_diag : 3.5e5;
+        double dp_clean = k_clean * in->mdot_exh_est_kgs * in->mdot_exh_est_kgs;
+        int dpf_clog = (in->is_diesel &&
+                        (st->adc[ECU_ADC_DPF_DP].fault_range ||
+                         (in->mdot_exh_est_kgs > 0.005 &&
+                          dp_dpf_meas > fmax(1500.0, 6.0 * dp_clean)))) ? 1 : 0;
         ecu_update_dtc(st, DTC_DPF_CLOGGED, dpf_clog, 0);
     }
 

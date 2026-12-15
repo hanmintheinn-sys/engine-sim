@@ -7,6 +7,7 @@ import {
     formatProfileErrField,
 } from './engine_spec_loader.js';
 /* === HMTECH_GLB_IMPORTS_BEGIN === */
+import { PhysicsStateBuffer } from './physics_state_buffer.js';
 import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_mapper.js';
 import { parseGLB, buildThreeSceneFromGLB } from './glb_loader.js';
 import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
@@ -287,6 +288,10 @@ const ui = {
 const state = {
     wasm: null,
     poseView: null,
+    stateBuffer: new PhysicsStateBuffer(),
+    lastSnapTickU64: 0n,
+    lastSnapPerfMs: 0,
+    snapPeriodMs: 16.6667,
     traceRingView: null,
     traceRingCap: 1024,
     layoutId: 4,
@@ -1919,23 +1924,25 @@ function render2DFallback() {
     }
 }
 
-function update3DSceneFromPose(dt = 0.016) {
+function update3DSceneFromPose(dt = 0.016, alpha = 1.0) {
     const pose = state.poseView;
     const wasm = state.wasm;
     if (!pose || pose.length < POSE_STRIDE || !wasm) return;
 
+    state.stateBuffer.ingestFromBridge(wasm, pose, dt);
     if (!view3d.useWebGL) {
         render2DFallback();
         return;
     }
 
-    glbState.mapper.updateFromBridge(wasm, pose, dt);
+    const sample = state.stateBuffer.sampleInterpolated(alpha);
+    glbState.mapper.updateFromSample(sample, wasm, dt);
 
     const p5c = isPhase5C();
     const isDiesel = isDieselActive();
-    const thetaCrank = pose[0];
-    const rpm = wasm._wasm_get_rpm();
-    const turboRpm = wasm._wasm_get_turbo_rpm();
+    const thetaCrank = Number.isFinite(sample.thetaCrankUnwrapped) ? sample.thetaCrankUnwrapped : glbState.mapper.thetaCrank;
+    const rpm = sample.rpm;
+    const turboRpm = sample.turboRpm;
 
     if (view3d.crankGroup) {
         view3d.crankGroup.rotation.z = -thetaCrank;
@@ -1983,18 +1990,17 @@ function update3DSceneFromPose(dt = 0.016) {
     if (view3d.turboTurbineWheel) view3d.turboTurbineWheel.rotation.z = view3d.turboAngle;
     if (view3d.turboCompWheel) view3d.turboCompWheel.rotation.z = view3d.turboAngle;
 
-    // Update each cylinder's piston, rod, valves, spark, injector spray, and gas glow
+    // Update each cylinder's piston, rod, valves, spark, injector spray, and gas glow from Layer 5 sample
     for (let k = 0; k < view3d.cylObjects.length; k++) {
         const co = view3d.cylObjects[k];
-        const base = k * POSE_STRIDE;
-        const yPiston = pose[base + 1];
-        const phiRod = pose[base + 2];
-        const liftIn = pose[base + 3];
-        const liftEx = pose[base + 4];
-        const pBar = p5c ? wasm._wasm_cl_get_cyl_p_bar(k) : (pose[base + 5] / 1e5);
-        const tCylK = p5c ? wasm._wasm_cl_get_cyl_t_k(k) : (320.0 + pBar * 36.0);
-        const sparkNow = p5c ? (wasm._wasm_cl_get_cyl_spark(k) > 0) : (!isDiesel && pBar > 22.0);
-        const injNow = p5c ? (wasm._wasm_cl_get_cyl_inj(k) > 0) : (liftIn > 0.002 && rpm > 40);
+        const yPiston = sample.pistonY[k];
+        const phiRod = sample.rodAngleZ[k];
+        const liftIn = sample.valveInLift[k];
+        const liftEx = sample.valveExLift[k];
+        const pBar = sample.pCylBar[k];
+        const tCylK = sample.tCylK[k];
+        const sparkNow = sample.sparkOn[k] > 0;
+        const injNow = sample.injOn[k] > 0;
 
         co.pistonGroup.position.y = yPiston;
         co.rodPivot.position.y = yPiston;
@@ -2501,6 +2507,10 @@ function readGeometryFromWasm() {
     view3d.manifoldSkinTempK = 298.15;
 
     glbState.mapper.configureFromBridge(wasm);
+    state.stateBuffer.reset();
+    state.lastSnapTickU64 = 0n;
+    state.lastSnapPerfMs = performance.now();
+    state.stateBuffer.ingestFromBridge(wasm, state.poseView, 0.016);
     rebuildCylinderCards();
 }
 
@@ -3537,7 +3547,29 @@ function tick(nowMs) {
         }
     }
 
-    update3DSceneFromPose(frameDt || 0.016);
+    let alpha = 1.0;
+    if (state.wasm && state.poseView) {
+        state.stateBuffer.ingestFromBridge(state.wasm, state.poseView, frameDt || 0.016);
+        const currTickU64 = state.stateBuffer.curr.tickU64;
+        if (state.wasm.isNativeWs && !state.paused) {
+            if (currTickU64 > state.lastSnapTickU64) {
+                const simDtMs = (state.stateBuffer.curr.simTimeS - state.stateBuffer.prev.simTimeS) * 1000.0;
+                if (simDtMs > 1.0 && simDtMs < 100.0) {
+                    state.snapPeriodMs = 0.7 * state.snapPeriodMs + 0.3 * simDtMs;
+                }
+                state.lastSnapTickU64 = currTickU64;
+                state.lastSnapPerfMs = nowMs;
+            }
+            if (state.snapPeriodMs > 1.0) {
+                alpha = Math.max(0.0, Math.min(1.0, (nowMs - state.lastSnapPerfMs) / state.snapPeriodMs));
+            }
+        } else {
+            state.lastSnapTickU64 = currTickU64;
+            state.lastSnapPerfMs = nowMs;
+        }
+    }
+
+    update3DSceneFromPose(frameDt || 0.016, alpha);
     updateTelemetryUI(executed);
     requestAnimationFrame(tick);
 }
