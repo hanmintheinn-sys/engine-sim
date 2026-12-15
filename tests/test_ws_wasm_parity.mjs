@@ -367,6 +367,52 @@ async function run() {
     assert.equal(wasmMod._wasm_cl_get_dtc_status(11), 0);
 
     console.log('  [c] Legacy + WA DTCs & Clear : PASS (P0118, P0122, P0113, P0524, P0351, P0087)');
+
+    // =========================================================================
+    // (d) Balancer Shafts, Dynamic CG & 6-DOF Mount State Parity (WASM vs WS)
+    // =========================================================================
+    {
+      const bmLenWasm = wasmMod._wasm_get_bm_state_len();
+      const bmLenWs   = wsMod._wasm_get_bm_state_len();
+      assert.equal(bmLenWasm, 16);
+      assert.equal(bmLenWs, 16);
+      wasmMod._wasm_pack_bm_state_f32();
+      const bmWasm = wasmMod.HEAPF32.subarray(wasmMod._wasm_get_bm_state_ptr() >>> 2, (wasmMod._wasm_get_bm_state_ptr() >>> 2) + 16);
+      const bmWs   = wsMod.HEAPF32.subarray(wsMod._wasm_get_bm_state_ptr() >>> 2, (wsMod._wasm_get_bm_state_ptr() >>> 2) + 16);
+      for (let i = 0; i < 16; i++) {
+        assert.ok(Number.isFinite(bmWasm[i]) && Number.isFinite(bmWs[i]), `bm_state[${i}] non-finite`);
+      }
+      assert.equal(bmWasm[14] | 0, 1, 'WASM I4 balMode must be 1');
+      assert.equal(bmWs[14] | 0, 1, 'WS I4 balMode must be 1');
+      assert.equal(wasmMod._wasm_cl_get_balancer_enabled(), 1);
+      assert.equal(wsMod._wasm_cl_get_balancer_enabled(), 1);
+
+      const vibOnWasm = bmWasm[11];
+      const vibOnWs   = bmWs[11];
+      wasmMod._wasm_set_engine_fault(21, 1.0); // CL_FAULT_BAL_BELT_BROKEN
+      stepWasmSeconds(wasmMod, 0.25);
+      wasmMod._wasm_pack_bm_state_f32();
+      wsMod._wasm_set_engine_fault(21, 1.0);
+      await waitUntil(() => wsMod.HEAPF32[(wsMod._wasm_get_bm_state_ptr() >>> 2) + 15] < 0.5, 2000, 15, 'WS belt broken');
+      await sleep(250);
+      assert.ok(bmWasm[11] > vibOnWasm * 2.0, 'WASM belt broken vib must spike');
+      assert.ok(bmWs[11] > vibOnWs * 2.0, 'WS belt broken vib must spike');
+      assert.equal(wasmMod._wasm_cl_get_balancer_enabled(), 1, 'WASM enabled remains 1 when belt broken');
+      assert.equal(wsMod._wasm_cl_get_balancer_enabled(), 1, 'WS enabled remains 1 when belt broken');
+
+      wasmMod._wasm_set_engine_fault(21, 0.0);
+      wsMod._wasm_set_engine_fault(21, 0.0);
+      wasmMod._wasm_cl_set_balancer_enabled(0);
+      wsMod._wasm_cl_set_balancer_enabled(0);
+      await waitUntil(() => wsMod._wasm_cl_get_balancer_enabled() === 0, 2000, 15, 'WS balancer disable');
+      assert.equal(wasmMod._wasm_cl_get_balancer_enabled(), 0);
+
+      wasmMod._wasm_cl_set_balancer_enabled(1);
+      wsMod._wasm_cl_set_balancer_enabled(1);
+      await waitUntil(() => wsMod._wasm_cl_get_balancer_enabled() === 1, 2000, 15, 'WS balancer restore');
+      console.log(`  [d] Balancer/6-DOF Parity    : PASS (WASM vib=${vibOnWasm.toFixed(2)}->${bmWasm[11].toFixed(2)}, WS vib=${vibOnWs.toFixed(2)}->${bmWs[11].toFixed(2)})`);
+    }
+
     console.log('WASM vs Native WS Parity Gate: PASS');
   } finally {
     if (wsMod) {

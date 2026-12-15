@@ -81,7 +81,12 @@ const clPosePtr = wasm._wasm_get_pose_f32_ptr() >> 2;
 const clPoseF32 = wasm.HEAPF32.subarray(clPosePtr, clPosePtr + mapper.nCyl * clStride);
 
 let g3MaxPistonErr = 0.0, g3MaxRodErr = 0.0;
+let g3MaxWorldPistonErr = 0.0, g3MaxWorldRodErr = 0.0;
+let g3MaxMountDisp = 0.0, g3MaxMountRoll = 0.0;
 const vWorld = new THREE.Vector3();
+const vLocal = new THREE.Vector3();
+const vExpWorld = new THREE.Vector3();
+const mInvRoot = new THREE.Matrix4();
 const vBigEndLocal = new THREE.Vector3(0, -mapper.conrodLM, 0);
 
 for (let f = 0; f < 30; f++) {
@@ -89,21 +94,42 @@ for (let f = 0; f < 30; f++) {
     wasm._wasm_pack_pose_f32();
     mapper.updateFromBridge(wasm, clPoseF32, 0.016);
     rigI4.applyPose(mapper);
-    rigI4.engineRoot.rotation.z = 0;
-    rigI4.engineRoot.position.y = 0;
     rigI4.engineRoot.updateMatrixWorld(true);
+
+    const mDisp = Math.hypot(rigI4.engineRoot.position.x, rigI4.engineRoot.position.y, rigI4.engineRoot.position.z);
+    if (mDisp > g3MaxMountDisp) g3MaxMountDisp = mDisp;
+    if (Math.abs(rigI4.engineRoot.rotation.z) > g3MaxMountRoll) g3MaxMountRoll = Math.abs(rigI4.engineRoot.rotation.z);
+
+    mInvRoot.copy(rigI4.engineRoot.matrixWorld).invert();
 
     for (let k = 0; k < 4; k++) {
         rigI4.pivots.piston[k].getWorldPosition(vWorld);
-        const pErr = Math.hypot(vWorld.x - mapper.wristPinWorldX[k], vWorld.y - mapper.wristPinWorldY[k], vWorld.z - mapper.wristPinWorldZ[k]);
+        vLocal.copy(vWorld).applyMatrix4(mInvRoot);
+        const pErr = Math.hypot(vLocal.x - mapper.wristPinWorldX[k], vLocal.y - mapper.wristPinWorldY[k], vLocal.z - mapper.wristPinWorldZ[k]);
+
+        vExpWorld.set(mapper.wristPinWorldX[k], mapper.wristPinWorldY[k], mapper.wristPinWorldZ[k]).applyMatrix4(rigI4.engineRoot.matrixWorld);
+        const wpErr = vWorld.distanceTo(vExpWorld);
+
         vWorld.copy(vBigEndLocal).applyMatrix4(rigI4.pivots.conrod[k].matrixWorld);
-        const rErr = Math.hypot(vWorld.x - mapper.crankPinWorldX[k], vWorld.y - mapper.crankPinWorldY[k], vWorld.z - mapper.crankPinWorldZ[k]);
+        vLocal.copy(vWorld).applyMatrix4(mInvRoot);
+        const rErr = Math.hypot(vLocal.x - mapper.crankPinWorldX[k], vLocal.y - mapper.crankPinWorldY[k], vLocal.z - mapper.crankPinWorldZ[k]);
+
+        vExpWorld.set(mapper.crankPinWorldX[k], mapper.crankPinWorldY[k], mapper.crankPinWorldZ[k]).applyMatrix4(rigI4.engineRoot.matrixWorld);
+        const wrErr = vWorld.distanceTo(vExpWorld);
+
         if (pErr > g3MaxPistonErr) g3MaxPistonErr = pErr;
         if (rErr > g3MaxRodErr) g3MaxRodErr = rErr;
+        if (wpErr > g3MaxWorldPistonErr) g3MaxWorldPistonErr = wpErr;
+        if (wrErr > g3MaxWorldRodErr) g3MaxWorldRodErr = wrErr;
     }
 }
-assert(g3MaxPistonErr < 1e-6 && g3MaxRodErr < 1e-5, `G3 I4 error p=${g3MaxPistonErr} r=${g3MaxRodErr}`);
-console.log(`  G3 (AutoCAD I4 GLB + 3D Mat)  : nodes=${glbBuiltI4.stats.nodeCount} pistonErr=${g3MaxPistonErr.toExponential(2)}m rodPinErr=${g3MaxRodErr.toExponential(2)}m -> PASS`);
+assert(g3MaxMountDisp > 1e-4 && g3MaxMountRoll > 1e-4, `G3 expected 6-DOF mount motion: disp=${g3MaxMountDisp} roll=${g3MaxMountRoll}`);
+assert(g3MaxPistonErr < 1e-6 && g3MaxRodErr < 1e-5, `G3 I4 local closure error p=${g3MaxPistonErr} r=${g3MaxRodErr}`);
+assert(g3MaxWorldPistonErr < 1e-6 && g3MaxWorldRodErr < 1e-5, `G3 I4 world 6-DOF error p=${g3MaxWorldPistonErr} r=${g3MaxWorldRodErr}`);
+const g3BmIdx = wasm._wasm_get_bm_state_ptr() >>> 2;
+const g3ThL = wasm.HEAPF32[g3BmIdx + 9];
+const g3ThR = wasm.HEAPF32[g3BmIdx + 10];
+console.log(`  G3 (AutoCAD I4 GLB + 6DOF Mat): nodes=${glbBuiltI4.stats.nodeCount} pistonErr=${g3MaxPistonErr.toExponential(2)}m worldErr=${g3MaxWorldRodErr.toExponential(2)}m mountDisp=${(g3MaxMountDisp*1e3).toFixed(2)}mm -> PASS`);
 
 // ---------- G4: Zero-Alloc Hot-Path Performance (10,000 updates) ----------
 const t0 = performance.now();
@@ -197,23 +223,25 @@ console.log(`  G4 (Zero-Alloc Hot-Path 10k)  : ${elapsedMs.toFixed(1)} ms (${usP
             wasm._wasm_sim_step_fixed(0.001);
             vMapper.updateFromBridge(wasm, poseF64, 0.001);
             rig.applyPose(vMapper);
-            rig.engineRoot.rotation.z = 0;
-            rig.engineRoot.position.y = 0;
             rig.engineRoot.updateMatrixWorld(true);
+            mInvRoot.copy(rig.engineRoot.matrixWorld).invert();
 
-            // Check cams spin around own centerlines (zero crank-orbit drift)
+            // Check cams spin around own centerlines in engineRoot local frame (zero crank-orbit drift)
             for (let ci = 0; ci < camKeys.length; ci++) {
                 rig.pivots[camKeys[ci]].getWorldPosition(vWorld);
-                const cErr = vWorld.distanceTo(camCenters0[ci]);
+                vLocal.copy(vWorld).applyMatrix4(mInvRoot);
+                const cErr = vLocal.distanceTo(camCenters0[ci]);
                 if (cErr > g6WorstCamOrbitErr) g6WorstCamOrbitErr = cErr;
             }
 
             // Check piston, conrod, and tilted DOHC/SOHC valve displacement vectors across both V-banks
             for (let k = 0; k < tc.nCyl; k++) {
                 rig.pivots.piston[k].getWorldPosition(vWorld);
-                const eP = Math.hypot(vWorld.x - vMapper.wristPinWorldX[k], vWorld.y - vMapper.wristPinWorldY[k], vWorld.z - vMapper.wristPinWorldZ[k]);
+                vLocal.copy(vWorld).applyMatrix4(mInvRoot);
+                const eP = Math.hypot(vLocal.x - vMapper.wristPinWorldX[k], vLocal.y - vMapper.wristPinWorldY[k], vLocal.z - vMapper.wristPinWorldZ[k]);
                 vWorld.copy(rodBigLocal).applyMatrix4(rig.pivots.conrod[k].matrixWorld);
-                const eR = Math.hypot(vWorld.x - vMapper.crankPinWorldX[k], vWorld.y - vMapper.crankPinWorldY[k], vWorld.z - vMapper.crankPinWorldZ[k]);
+                vLocal.copy(vWorld).applyMatrix4(mInvRoot);
+                const eR = Math.hypot(vLocal.x - vMapper.crankPinWorldX[k], vLocal.y - vMapper.crankPinWorldY[k], vLocal.z - vMapper.crankPinWorldZ[k]);
                 if (eP > g6WorstJointErr) g6WorstJointErr = eP;
                 if (eR > g6WorstJointErr) g6WorstJointErr = eR;
 
@@ -252,5 +280,102 @@ console.log(`  G4 (Zero-Alloc Hot-Path 10k)  : ${elapsedMs.toFixed(1)} ms (${usP
     console.log(`  G6 (V6 60° + V8 90° + Tilt)   : jointErr=${g6WorstJointErr.toExponential(2)}m tiltErr=${g6WorstTiltErr.toExponential(2)} camDrift=${g6WorstCamOrbitErr.toExponential(2)}m -> PASS`);
 }
 
+
+// ---------- G7: I4 2x + V6 1x Balancer Shafts (BALANCER_L/R Lobe Orientation) + C99 6-DOF ----------
+{
+    function measureLobeCentroid(pivotGrp, zFilter = 0) {
+        pivotGrp.updateMatrixWorld(true);
+        const mPivotInv = new THREE.Matrix4().copy(pivotGrp.matrixWorld).invert();
+        const mTmp = new THREE.Matrix4();
+        const v = new THREE.Vector3();
+        let sx = 0, sy = 0, cnt = 0;
+        pivotGrp.traverse((n) => {
+            if (!n.isMesh || !n.geometry) return;
+            const pos = n.geometry.getAttribute('position');
+            if (!pos) return;
+            mTmp.multiplyMatrices(mPivotInv, n.matrixWorld);
+            for (let i = 0; i < pos.count; i++) {
+                v.fromBufferAttribute(pos, i).applyMatrix4(mTmp);
+                if (zFilter > 0 && v.z <= 0.02) continue;
+                if (zFilter < 0 && v.z >= -0.02) continue;
+                sx += v.x;
+                sy += v.y;
+                cnt++;
+            }
+        });
+        assert(cnt > 0, 'G7 expected vertices on balancer shaft');
+        return new THREE.Vector3(sx / cnt, sy / cnt, 0);
+    }
+
+    // G7a: I4 Twin 2x Lanchester shafts (BALANCER_L / BALANCER_R)
+    assert(rptI4.singles.balL === 'BALANCER_L' && rptI4.singles.balR === 'BALANCER_R', 'G7 BALANCER_L/R not bound');
+    assert(mapper.hasC99Bm && mapper.balMode === 1 && mapper.balActive === 1, 'G7 C99 balancer/mount state inactive');
+    // Verify pivot centers sit on exact shaft axes (-0.095, 0.035) and (+0.095, 0.035)
+    assert(Math.hypot(rigI4.pivots.balL.position.x + 0.095, rigI4.pivots.balL.position.y - 0.035) < 1e-6, 'G7 I4 balL pivot off-axis');
+    assert(Math.hypot(rigI4.pivots.balR.position.x - 0.095, rigI4.pivots.balR.position.y - 0.035) < 1e-6, 'G7 I4 balR pivot off-axis');
+
+    // Verify rest lobes point +Y so -theta_bal rotates to (sin(theta_bal), cos(theta_bal))
+    const restL = measureLobeCentroid(rigI4.pivots.balL);
+    const restR = measureLobeCentroid(rigI4.pivots.balR);
+    assert(restL.y > 0.002 && Math.abs(restL.x) < 1e-6, `G7 I4 balL rest lobe not +Y: (${restL.x}, ${restL.y})`);
+    assert(restR.y > 0.002 && Math.abs(restR.x) < 1e-6, `G7 I4 balR rest lobe not +Y: (${restR.x}, ${restR.y})`);
+
+    rigI4.applyPose(mapper);
+    const rotL = rigI4.pivots.balL.rotation.z;
+    const rotR = rigI4.pivots.balR.rotation.z;
+    assert(Math.abs(rotL) > 0.1 && Math.abs(rotR) > 0.1, 'G7 balancer shafts not rotating');
+    assert(Math.abs(rotL + rotR) < 1e-4 || Math.abs((rotL + rotR) % (2 * Math.PI)) < 1e-3,
+        `G7 twin 2x shafts not counter-rotating: rotL=${rotL} rotR=${rotR}`);
+
+    const dirL = restL.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rotL);
+    const dirR = restR.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rotR);
+    assert(Math.hypot(dirL.x - Math.sin(g3ThL), dirL.y - Math.cos(g3ThL)) < 1e-5, 'G7 I4 balL rotated lobe mismatch');
+    assert(Math.hypot(dirR.x - Math.sin(g3ThR), dirR.y - Math.cos(g3ThR)) < 1e-5, 'G7 I4 balR rotated lobe mismatch');
+
+    // Also verify theta=0 I4 rest phase puts lobes straight DOWN (-Y) to cancel +Y F2_y
+    assert(wasm._wasm_cl_init(4, 0, 358.15, 99) === 0, 'G7 I4 theta=0 init fail');
+    const i4Mapper0 = new PhysicsPoseMapper().configureFromBridge(wasm);
+    const i4F32_0 = wasm.HEAPF32.subarray(wasm._wasm_get_pose_f32_ptr() >>> 2, (wasm._wasm_get_pose_f32_ptr() >>> 2) + 4 * wasm._wasm_get_pose_stride());
+    i4Mapper0.updateFromBridge(wasm, i4F32_0, 0.0);
+    rigI4.applyPose(i4Mapper0);
+    const dirL0 = restL.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rigI4.pivots.balL.rotation.z);
+    const dirR0 = restR.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rigI4.pivots.balR.rotation.z);
+    assert(Math.hypot(dirL0.x, dirL0.y + 1.0) < 1e-5 && Math.hypot(dirR0.x, dirR0.y + 1.0) < 1e-5, 'G7 I4 theta=0 lobes must point -Y');
+
+    // G7b: V6 1x Rocking-Couple shaft (BALANCER_L with opposing rear +z / front -z lobes)
+    const parsedV6 = parseGLB(fs.readFileSync('web/assets/test_v6_autocad_zup_mm.glb'));
+    const glbBuiltV6 = buildThreeSceneFromGLB(parsedV6, THREE);
+    assert(wasm._wasm_cl_init(8, 0, 358.15, 99) === 0, 'G7 V6 wasm_cl_init failed');
+    const v6Mapper = new PhysicsPoseMapper().configureFromBridge(wasm);
+    const rigV6 = new GlbRigAdapter(THREE, { coord: COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y });
+    const rptV6 = rigV6.bindScene(glbBuiltV6.root, v6Mapper);
+    assert(rptV6.singles.balL === 'BALANCER_L' && !rptV6.singles.balR, 'G7 V6 BALANCER_L bind fail');
+    assert(Math.hypot(rigV6.pivots.balL.position.x + 0.085, rigV6.pivots.balL.position.y - 0.040) < 1e-6, 'G7 V6 balL pivot off-axis');
+
+    const v6RestRear  = measureLobeCentroid(rigV6.pivots.balL,  1);
+    const v6RestFront = measureLobeCentroid(rigV6.pivots.balL, -1);
+    assert(v6RestRear.y > 0.004 && v6RestFront.y < -0.004, `G7 V6 opposing lobes invalid: rear=${v6RestRear.y} front=${v6RestFront.y}`);
+
+    const v6Ptr = wasm._wasm_get_pose_f32_ptr() >> 2;
+    const v6F32 = wasm.HEAPF32.subarray(v6Ptr, v6Ptr + v6Mapper.nCyl * wasm._wasm_get_pose_stride());
+    wasm._wasm_cl_set_controls(1, 1, 0.25, 0, 0.0, 0);
+    for (let f = 0; f < 10; f++) {
+        wasm._wasm_cl_step_frame(0.016);
+    }
+    wasm._wasm_pack_pose_f32();
+    v6Mapper.updateFromBridge(wasm, v6F32, 0.016);
+    rigV6.applyPose(v6Mapper);
+    assert(v6Mapper.hasC99Bm && v6Mapper.balMode === 2 && v6Mapper.balActive === 1, 'G7 V6 C99 1X_COUPLE inactive');
+    const v6BmIdx = wasm._wasm_get_bm_state_ptr() >>> 2;
+    const v6ThL = wasm.HEAPF32[v6BmIdx + 9];
+    const v6DirRear  = v6RestRear.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rigV6.pivots.balL.rotation.z);
+    const v6DirFront = v6RestFront.clone().normalize().applyAxisAngle(new THREE.Vector3(0, 0, 1), rigV6.pivots.balL.rotation.z);
+    assert(Math.hypot(v6DirRear.x - Math.sin(v6ThL), v6DirRear.y - Math.cos(v6ThL)) < 1e-5, 'G7 V6 rear lobe mismatch');
+    assert(Math.hypot(v6DirFront.x + Math.sin(v6ThL), v6DirFront.y + Math.cos(v6ThL)) < 1e-5, 'G7 V6 front lobe mismatch');
+    glbBuiltV6.dispose();
+
+    console.log(`  G7 (I4+V6 Balancer Lobes+6DOF): balL=${rotL.toFixed(2)}rad balR=${rotR.toFixed(2)}rad v6_th=${v6ThL.toFixed(2)}rad vibRMS=${mapper.vibRmsMs2.toFixed(3)}m/s2 -> PASS`);
+}
+
 glbBuiltI4.dispose();
-console.log('Geometry-Physics & AutoCAD GLB Foundation Gate (G1-G6): PASS');
+console.log('Geometry-Physics & AutoCAD GLB Foundation Gate (G1-G7): PASS');

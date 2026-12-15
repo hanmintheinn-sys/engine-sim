@@ -128,6 +128,7 @@
         <button id="btnCrank">HOLD CRANK</button>
         <button id="btnAutoStart" class="primary">Auto Crank → Idle</button>
         <button id="btnAc">A/C Clutch: OFF</button>
+        <button id="btnBal">Balancer: ON</button>
       </div>
       <div class="row">
         <label style="flex:1;">Pedal: <b id="vPedal">0%</b>
@@ -255,7 +256,7 @@ const PCODE_DESC = {
 const SENS_PINS   = ['CKP','CMP','MAP','TPS1','TPS2','CLT','IAT','O2','KNOCK','VBATT'];
 const ACT_PINS    = ['INJ1','IGN1','ETC','IACV','WG','SCV','LP_PUMP','STARTER'];
 const WIRE_FAULTS = ['NONE','OPEN','SHORT_GND','SHORT_VBAT','HIGH_RES'];
-const ENG_FAULTS  = [{"id": 0, "name": "CL_FAULT_RING_STUCK_CYL0"}, {"id": 1, "name": "CL_FAULT_VALVE_LEAK_CYL0"}, {"id": 2, "name": "CL_FAULT_ETC_LIMP"}, {"id": 3, "name": "CL_FAULT_VAC_LEAK"}, {"id": 4, "name": "CL_FAULT_WG_STUCK_CLOSED"}, {"id": 5, "name": "CL_FAULT_WG_STUCK_OPEN"}, {"id": 6, "name": "CL_FAULT_O2_OPEN"}, {"id": 7, "name": "CL_FAULT_HEAD_GASKET_BLOWN"}, {"id": 8, "name": "CL_FAULT_COOL_PUMP_BROKEN"}, {"id": 9, "name": "CL_FAULT_COOL_THERMO_CLOSED"}, {"id": 10, "name": "CL_FAULT_OIL_STARVE"}, {"id": 11, "name": "CL_FAULT_FUEL_LP_DEAD"}, {"id": 12, "name": "CL_FAULT_FUEL_FILTER_CLOG"}, {"id": 13, "name": "CL_FAULT_IGN_OPEN_PRI_CYL0"}, {"id": 14, "name": "CL_FAULT_PLUG_FOULED_CYL0"}, {"id": 15, "name": "CL_FAULT_PCV_STUCK_OPEN"}, {"id": 16, "name": "CL_FAULT_AC_SEIZED"}, {"id": 17, "name": "CL_FAULT_TIMING_JUMPED_TEETH"}, {"id": 18, "name": "CL_FAULT_DPF_CLOGGED"}, {"id": 19, "name": "CL_FAULT_TIMING_SNAPPED"}, {"id": 20, "name": "CL_FAULT_PULLEY_DELAM"}];
+const ENG_FAULTS  = [{"id": 0, "name": "CL_FAULT_RING_STUCK_CYL0"}, {"id": 1, "name": "CL_FAULT_VALVE_LEAK_CYL0"}, {"id": 2, "name": "CL_FAULT_ETC_LIMP"}, {"id": 3, "name": "CL_FAULT_VAC_LEAK"}, {"id": 4, "name": "CL_FAULT_WG_STUCK_CLOSED"}, {"id": 5, "name": "CL_FAULT_WG_STUCK_OPEN"}, {"id": 6, "name": "CL_FAULT_O2_OPEN"}, {"id": 7, "name": "CL_FAULT_HEAD_GASKET_BLOWN"}, {"id": 8, "name": "CL_FAULT_COOL_PUMP_BROKEN"}, {"id": 9, "name": "CL_FAULT_COOL_THERMO_CLOSED"}, {"id": 10, "name": "CL_FAULT_OIL_STARVE"}, {"id": 11, "name": "CL_FAULT_FUEL_LP_DEAD"}, {"id": 12, "name": "CL_FAULT_FUEL_FILTER_CLOG"}, {"id: 13, "name": "CL_FAULT_IGN_OPEN_PRI_CYL0"}, {"id": 14, "name": "CL_FAULT_PLUG_FOULED_CYL0"}, {"id": 15, "name": "CL_FAULT_PCV_STUCK_OPEN"}, {"id": 16, "name": "CL_FAULT_AC_SEIZED"}, {"id": 17, "name": "CL_FAULT_TIMING_JUMPED_TEETH"}, {"id": 18, "name": "CL_FAULT_DPF_CLOGGED"}, {"id": 19, "name": "CL_FAULT_TIMING_SNAPPED"}, {"id": 20, "name": "CL_FAULT_PULLEY_DELAM"}, {"id": 21, "name": "CL_FAULT_BAL_BELT_BROKEN"}, {"id": 22, "name": "CL_FAULT_BAL_PHASE_180"}, {"id": 23, "name": "CL_FAULT_MOUNT_TORN"}];
 
 let M = null;
 let simRunning = true, scopeHold = false;
@@ -377,6 +378,11 @@ function updateControlButtons() {
   $('btnCrank').classList.toggle('active', keyCrank === 1);
   $('btnAc').classList.toggle('active', acCmd === 1);
   $('btnAc').textContent = acCmd ? 'A/C Clutch: ON' : 'A/C Clutch: OFF';
+  if ($('btnBal') && M && M._wasm_cl_get_balancer_enabled) {
+    const balEn = M._wasm_cl_get_balancer_enabled() === 1;
+    $('btnBal').classList.toggle('active', balEn);
+    $('btnBal').textContent = balEn ? 'Balancer: ON' : 'Balancer: OFF';
+  }
   $('btnGndCorr').classList.toggle('danger', gndCorr === 1);
   $('btnGndCorr').textContent = gndCorr ? 'GND Strap: CORRODED' : 'GND Strap: OK';
 }
@@ -556,6 +562,7 @@ async function bootBench() {
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       mod = await createNativeWsModule(`${wsProto}//${window.location.host}/ws`, 700);
       mod._onGeomChanged = () => {
+        updateControlButtons();
         updateTelemetry();
         updateObdScanner();
         if (!scopeHold) drawScope();
@@ -602,6 +609,14 @@ bootBench().then((mod) => {
     updateControlButtons(); pushControls();
   };
   $('btnAc').onclick = () => { acCmd = acCmd ? 0 : 1; updateControlButtons(); pushControls(); };
+  $('btnBal').onclick = () => {
+    if (!M) return;
+    const en = M._wasm_cl_get_balancer_enabled();
+    M._wasm_cl_set_balancer_enabled(en ? 0 : 1);
+    const nxt = M._wasm_cl_get_balancer_enabled();
+    $('btnBal').classList.toggle('active', nxt === 1);
+    $('btnBal').textContent = nxt ? 'Balancer: ON' : 'Balancer: OFF';
+  };
   $('btnReadDtc').onclick = updateObdScanner;
   $('btnClearDtc').onclick = () => { M._wasm_clear_dtcs(); updateTelemetry(); updateObdScanner(); };
   $('slPedal').oninput = pushControls;

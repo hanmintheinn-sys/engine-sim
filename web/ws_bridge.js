@@ -16,6 +16,8 @@ const OFF_POSE_F32 = 217088;   // 16 * 8 * 4 = 512 B (reserve 1024)
 const RUN_CELL_STRIDE = 32;
 const OFF_RUN_IN_CELLS = 218112; // 16 * 32 * 4 = 2048 B
 const OFF_RUN_EX_CELLS = 220160; // 16 * 32 * 4 = 2048 B
+const BM_STATE_LEN = 16;
+const OFF_BM_STATE = 222208;     // 16 * 4 = 64 B
 const HEAP_BYTES   = 262144;   // 256 KB single static linear buffer
 
 export function createNativeWsModule(wsUrl, timeoutMs = 800) {
@@ -73,6 +75,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_AUDIO >>> 2) + AUDIO_LEN);
       HEAPF32.fill(0.0, OFF_POSE_F32 >>> 2, (OFF_POSE_F32 >>> 2) + 256);
       HEAPF32.fill(101325.0, OFF_RUN_IN_CELLS >>> 2, (OFF_RUN_EX_CELLS >>> 2) + 16 * RUN_CELL_STRIDE);
+      HEAPF32.fill(0.0, OFF_BM_STATE >>> 2, (OFF_BM_STATE >>> 2) + BM_STATE_LEN);
     }
 
     function sendCmd(op, a = 0, b = 0, c = 0, u32a = 0, f64a = 0.0, f64b = 0.0) {
@@ -141,6 +144,8 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       },
       _wasm_cl_set_1d_euler: (en) => sendCmd(5, en ? 1 : 0),
       _wasm_cl_get_1d_euler: () => hdrU32[6] | 0,
+      _wasm_cl_set_balancer_enabled: (en) => sendCmd(21, en ? 1 : 0),
+      _wasm_cl_get_balancer_enabled: () => (HEAPF32[(OFF_BM_STATE >>> 2) + 15] > 0.1 ? 1 : 0),
       _wasm_cl_set_smoke_demo: (id) => sendCmd(6, id | 0),
       _wasm_cl_step_scope_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
       _wasm_cl_step_frame: (_dt) => { const s = lastExecSteps; lastExecSteps = 0; return s; },
@@ -263,6 +268,9 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_get_runner_cell_stride: () => RUN_CELL_STRIDE,
       _wasm_get_runner_in_cells_ptr: () => OFF_RUN_IN_CELLS,
       _wasm_get_runner_ex_cells_ptr: () => OFF_RUN_EX_CELLS,
+      _wasm_pack_bm_state_f32: () => {},
+      _wasm_get_bm_state_len: () => BM_STATE_LEN,
+      _wasm_get_bm_state_ptr: () => OFF_BM_STATE,
 
       /* Phase 5C Getters */
       _wasm_cl_get_rpm: () => f64Blk[0],
@@ -514,6 +522,17 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
             off += 4;
           }
         }
+      }
+
+      // 5h. Balance Shaft, Dynamic CG & 6-DOF Mount State -> HEAPF32[OFF_BM_STATE]
+      if (off + BM_STATE_LEN * 4 <= ab.byteLength) {
+        const bmBase = OFF_BM_STATE >>> 2;
+        for (let i = 0; i < BM_STATE_LEN; i++) {
+          HEAPF32[bmBase + i] = dv.getFloat32(off, true);
+          off += 4;
+        }
+      } else {
+        HEAPF32.fill(0.0, OFF_BM_STATE >>> 2, (OFF_BM_STATE >>> 2) + BM_STATE_LEN);
       }
 
       if (!settled) {

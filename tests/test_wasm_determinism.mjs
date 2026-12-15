@@ -216,7 +216,7 @@ int main(void) {
         'core_fuel_delivery.o', 'core_combustion.o', 'core_intake_air.o',
         'core_exhaust_turbo.o', 'core_piston_ring.o', 'core_pcv_ac.o',
         'core_oil.o', 'core_oil_circuit.o', 'core_bearing.o',
-        'core_cooling.o', 'core_block_head.o', 'core_smoke_emissions.o',
+        'core_cooling.o', 'core_block_head.o', 'core_balance_mount.o', 'core_smoke_emissions.o',
         'core_harness.o', 'core_ecu_foundation.o', 'core_ecu_control.o',
         'sim_orchestrator.o',
     ].map((f) => path.join(ROOT_DIR, 'build', f));

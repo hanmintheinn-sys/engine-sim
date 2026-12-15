@@ -138,6 +138,9 @@ const ENG_FAULTS = [
     { id: 18, name: 'CL_FAULT_DPF_CLOGGED' },
     { id: 19, name: 'CL_FAULT_TIMING_SNAPPED' },
     { id: 20, name: 'CL_FAULT_PULLEY_DELAM' },
+    { id: 21, name: 'CL_FAULT_BAL_BELT_BROKEN' },
+    { id: 22, name: 'CL_FAULT_BAL_PHASE_180' },
+    { id: 23, name: 'CL_FAULT_MOUNT_TORN' },
 ];
 
 const ui = {
@@ -197,6 +200,7 @@ const ui = {
     btnP5cSi: document.getElementById('btn-p5c-si'),
     btnP5cCi: document.getElementById('btn-p5c-ci'),
     btnP5cAc: document.getElementById('btn-p5c-ac'),
+    btnP5cBal: document.getElementById('btn-p5c-bal'),
     p5cSmokeReadout: document.getElementById('p5c-smoke-readout'),
     smokeBarBlk: document.getElementById('smoke-bar-blk'),
     smokeBarBlu: document.getElementById('smoke-bar-blu'),
@@ -2427,6 +2431,17 @@ function syncPhase5CControlButtonsUI() {
         ui.btnP5cAc.classList.toggle('active', state.acClutchCmd === 1);
         ui.btnP5cAc.textContent = state.acClutchCmd ? 'A/C Clutch: ON' : 'A/C Clutch: OFF';
     }
+    if (ui.btnP5cBal && state.wasm) {
+        const balEn = p5c && state.wasm._wasm_cl_get_balancer_enabled
+            ? state.wasm._wasm_cl_get_balancer_enabled() === 1
+            : false;
+        const bmPtr = (p5c && state.wasm._wasm_get_bm_state_ptr && state.wasm.HEAPF32)
+            ? (state.wasm._wasm_get_bm_state_ptr() >>> 2) : -1;
+        const bmMode = (bmPtr >= 0) ? (state.wasm.HEAPF32[bmPtr + 14] | 0) : 0;
+        ui.btnP5cBal.disabled = !p5c || (bmMode === 0);
+        ui.btnP5cBal.classList.toggle('active', balEn && bmMode !== 0);
+        ui.btnP5cBal.textContent = (bmMode === 0) ? 'Balancer: N/A' : (balEn ? 'Balancer: ON' : 'Balancer: OFF');
+    }
     if (ui.btnGndCorr) {
         ui.btnGndCorr.classList.toggle('danger', state.gndCorroded === 1);
         ui.btnGndCorr.textContent = state.gndCorroded ? 'GND Strap: CORRODED' : 'GND Strap: OK';
@@ -2881,8 +2896,10 @@ function updateTelemetryUI(executedSteps) {
         const dpfPct = wasm._wasm_cl_get_extra_telem(5) * 100.0;
         const torqueNm = wasm._wasm_cl_get_crank_torque_nm();
 
+        const bmPtr = (wasm._wasm_get_bm_state_ptr && wasm.HEAPF32) ? (wasm._wasm_get_bm_state_ptr() >>> 2) : -1;
+        const vibRms = (bmPtr >= 0) ? wasm.HEAPF32[bmPtr + 11] : 0.0;
         if (ui.hudP5cLive) {
-            ui.hudP5cLive.textContent = `Exh: ${exhTempK.toFixed(0)} K · τ: ${torqueNm.toFixed(1)} N·m · Smoke: ${opac.toFixed(1)}%`;
+            ui.hudP5cLive.textContent = `Exh: ${exhTempK.toFixed(0)} K · τ: ${torqueNm.toFixed(1)} N·m · Smoke: ${opac.toFixed(1)}% · Vib: ${vibRms.toFixed(2)} m/s²`;
         }
         const applyPill = (el, txt, cls) => {
             if (!el) return;
@@ -3009,6 +3026,14 @@ function bindUIEvents() {
             state.acClutchCmd = state.acClutchCmd ? 0 : 1;
             syncPhase5CControlButtonsUI();
             pushControlsToWasm();
+        });
+    }
+    if (ui.btnP5cBal) {
+        ui.btnP5cBal.addEventListener('click', () => {
+            if (!state.wasm || !isPhase5C()) return;
+            const cur = state.wasm._wasm_cl_get_balancer_enabled();
+            state.wasm._wasm_cl_set_balancer_enabled(cur ? 0 : 1);
+            syncPhase5CControlButtonsUI();
         });
     }
 
@@ -3525,7 +3550,10 @@ function updateGlbRigFromPose(dt) {
 
     const root = glbState.rig.engineRoot;
     root.visible = true;
-    if (view3d.engineRoot) {
+    if (glbState.mapper.hasC99Bm) {
+        // C99 6-DOF Rigid-Body Mount Pose (with visual axial centering -view3d.shaftMid)
+        root.position.z = glbState.mapper.mountZ - (view3d.shaftMid || 0);
+    } else if (view3d.engineRoot) {
         root.rotation.z = view3d.engineRoot.rotation.z;
         root.position.copy(view3d.engineRoot.position);
     }

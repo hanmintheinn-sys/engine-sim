@@ -151,6 +151,19 @@ export class PhysicsPoseMapper {
         this.crankTorqueNm = 0.0;
         this.mountY = 0.0;
         this.mountRollZ = 0.0;
+        this.mountX = 0.0;
+        this.mountZ = 0.0;
+        this.mountPitchX = 0.0;
+        this.mountYawY = 0.0;
+        this.dcgX = 0.0;
+        this.dcgY = 0.0;
+        this.dcgZ = 0.0;
+        this.balRotL = 0.0;
+        this.balRotR = 0.0;
+        this.vibRmsMs2 = 0.0;
+        this.balMode = 0;
+        this.balActive = 0;
+        this.hasC99Bm = false;
         this.tBlockK = 358.15;
         this.tHeadK = 358.15;
         this.tCoolantK = 358.15;
@@ -361,6 +374,45 @@ export class PhysicsPoseMapper {
             if (err > maxErr) maxErr = err;
         }
         this.maxClosureErrM = maxErr;
+        // Read C99 Balancer Shafts, Dynamic CG & 6-DOF Mount State (when active)
+        this.hasC99Bm = false;
+        if (p5c && bridge.HEAPF32 && bridge._wasm_get_bm_state_ptr && bridge._wasm_get_bm_state_len) {
+            if (bridge._wasm_pack_bm_state_f32) bridge._wasm_pack_bm_state_f32();
+            const bmLen = bridge._wasm_get_bm_state_len() | 0;
+            if (bmLen >= 16) {
+                const b = bridge._wasm_get_bm_state_ptr() >>> 2;
+                const h = bridge.HEAPF32;
+                this.mountX      = h[b + 0];
+                this.mountY      = h[b + 1];
+                this.mountZ      = h[b + 2];
+                this.mountRollZ  = h[b + 3];
+                this.mountPitchX = h[b + 4];
+                this.mountYawY   = h[b + 5];
+                this.dcgX        = h[b + 6];
+                this.dcgY        = h[b + 7];
+                this.dcgZ        = h[b + 8];
+                this.balRotL     = -h[b + 9];
+                this.balRotR     = -h[b + 10];
+                this.vibRmsMs2   = h[b + 11];
+                this.balMode     = h[b + 14] | 0;
+                this.balActive   = h[b + 15] > 0.5 ? 1 : 0;
+                this.hasC99Bm    = true;
+            }
+        }
+        if (!this.hasC99Bm) {
+            this.mountX = 0.0;
+            this.mountZ = 0.0;
+            this.mountPitchX = 0.0;
+            this.mountYawY = 0.0;
+            this.dcgX = 0.0;
+            this.dcgY = 0.0;
+            this.dcgZ = 0.0;
+            this.balRotL = 0.0;
+            this.balRotR = 0.0;
+            this.vibRmsMs2 = 0.0;
+            this.balMode = 0;
+            this.balActive = 0;
+        }
         this._updateRunnerWaveCells(bridge);
         this.packWaveTextureRgba();
         return this;

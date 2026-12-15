@@ -70,6 +70,9 @@ extern int           wasm_get_runner_cell_count(void);
 extern int           wasm_get_runner_cell_stride(void);
 extern float        *wasm_get_runner_in_cells_ptr(void);
 extern float        *wasm_get_runner_ex_cells_ptr(void);
+extern void          wasm_pack_bm_state_f32(void);
+extern int           wasm_get_bm_state_len(void);
+extern float        *wasm_get_bm_state_ptr(void);
 extern double        wasm_sil_get_sensor_v(int sock_id);
 extern double        wasm_sil_get_sensor_aux1(int sock_id);
 extern void          wasm_sil_set_fault(int sock_id, int fault_flags);
@@ -85,6 +88,8 @@ extern int           wasm_cl_step_tick(void);
 extern int           wasm_cl_step_scope_frame(double frame_dt);
 extern void          wasm_cl_set_1d_euler(int enable);
 extern int           wasm_cl_get_1d_euler(void);
+extern void          wasm_cl_set_balancer_enabled(int enabled);
+extern int           wasm_cl_get_balancer_enabled(void);
 extern void          wasm_cl_set_smoke_demo(int demo_id);
 extern const float  *wasm_cl_get_scope_ptr(void);
 extern int           wasm_cl_get_scope_cap(void);
@@ -168,7 +173,8 @@ enum {
     CMD_SIL_FAULT       = 17,
     CMD_SET_PAUSED      = 18,
     CMD_STEP_SINGLE     = 19,
-    CMD_SIM_RESET       = 20
+    CMD_SIM_RESET       = 20,
+    CMD_CL_SET_BALANCER = 21
 };
 
 /* Static server memory (zero malloc) */
@@ -638,6 +644,19 @@ static int ws_stream_snapshot(uint32_t executed_steps)
         }
     }
 
+    /* 5h. Balance Shaft, Dynamic CG & 6-DOF Mount State (16 float32 = 64 B) */
+    {
+        int bm_len;
+        const float *bm_ptr;
+        wasm_pack_bm_state_f32();
+        bm_len = wasm_get_bm_state_len();
+        bm_ptr = wasm_get_bm_state_ptr();
+        if (bm_ptr && bm_len == 16 && off + 64u <= WS_TX_BUF_CAP) {
+            memcpy(g_ws_tx + off, bm_ptr, 64u);
+            off += 64u;
+        }
+    }
+
     if (ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
         ws_close_client();
         return -1;
@@ -734,6 +753,10 @@ static void handle_cmd_24(const uint8_t pkt[24])
             break;
         case CMD_SET_ENG_FAULT:
             wasm_set_engine_fault((int)u32a, f64a);
+            break;
+        case CMD_CL_SET_BALANCER:
+            wasm_cl_set_balancer_enabled((int)a);
+            (void)ws_stream_snapshot(0u);
             break;
         case CMD_SET_SENS_FAULT:
             wasm_set_harness_sens_fault((int)a, (int)b);

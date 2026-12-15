@@ -21,6 +21,9 @@ static float          g_pose_f32[KIN_MAX_CYL * POSE_STRIDE];
 static float g_run_in_cells_f32[KIN_MAX_CYL * RUNNER_VIS_MAX_CELLS];
 static float g_run_ex_cells_f32[KIN_MAX_CYL * RUNNER_VIS_MAX_CELLS];
 static int   g_run_vis_cells = 0;
+#define BM_STATE_F32_LEN 16
+static float g_bm_state_f32[BM_STATE_F32_LEN];
+void wasm_pack_bm_state_f32(void);
 
 void wasm_pack_runner_cells_f32(void);
 
@@ -217,6 +220,7 @@ void wasm_pack_pose_f32(void)
         g_pose_f32[i] = (float)src[i];
     }
     wasm_pack_runner_cells_f32();
+    wasm_pack_bm_state_f32();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -831,6 +835,50 @@ float *wasm_get_runner_ex_cells_ptr(void)
     return g_run_ex_cells_f32;
 }
 
+EMSCRIPTEN_KEEPALIVE
+void wasm_pack_bm_state_f32(void)
+{
+    int i;
+    if (g_active_mode == 1 && g_cl_initialized) {
+        const BalanceMountState *bm = &g_cl.bal_mount;
+        const BalancerCfg *bc = &g_cl.bal_mount_cfg.bal;
+        g_bm_state_f32[0]  = (float)bm->disp_x;
+        g_bm_state_f32[1]  = (float)bm->disp_y;
+        g_bm_state_f32[2]  = (float)bm->disp_z;
+        g_bm_state_f32[3]  = (float)bm->roll_z;
+        g_bm_state_f32[4]  = (float)bm->pitch_x;
+        g_bm_state_f32[5]  = (float)bm->yaw_y;
+        g_bm_state_f32[6]  = (float)bm->dcg_x;
+        g_bm_state_f32[7]  = (float)bm->dcg_y;
+        g_bm_state_f32[8]  = (float)bm->dcg_z;
+        g_bm_state_f32[9]  = (float)bm->theta_bal_L;
+        g_bm_state_f32[10] = (float)bm->theta_bal_R;
+        g_bm_state_f32[11] = (float)bm->vib_rms_ms2;
+        g_bm_state_f32[12] = (float)bm->F_net_x;
+        g_bm_state_f32[13] = (float)bm->F_net_y;
+        g_bm_state_f32[14] = (float)((int)bc->mode);
+        g_bm_state_f32[15] = (bc->enabled && bc->mode != BAL_MODE_NONE)
+                           ? (bc->fault_belt_broken ? 0.25f : 1.0f)
+                           : 0.0f;
+        return;
+    }
+    for (i = 0; i < BM_STATE_F32_LEN; ++i) {
+        g_bm_state_f32[i] = 0.0f;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_bm_state_len(void)
+{
+    return BM_STATE_F32_LEN;
+}
+
+EMSCRIPTEN_KEEPALIVE
+float *wasm_get_bm_state_ptr(void)
+{
+    return g_bm_state_f32;
+}
+
 /* ============================================================================
  * Phase 4B — SIL Physical Socket Bus & Sensor Layer WASM Exports
  * ============================================================================ */
@@ -971,6 +1019,7 @@ static void refresh_cl_pose_f32(void)
     for (i = 0; i < total; ++i) {
         g_pose_f32[i] = (float)src[i];
     }
+    wasm_pack_bm_state_f32();
 }
 
 static void record_scope_sample(void);
@@ -1728,6 +1777,26 @@ void wasm_cl_set_1d_euler(int enable)
         return;
     }
     sim_cl_set_1d_euler(&g_cl, (int32_t)(enable ? 1 : 0));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_set_balancer_enabled(int enabled)
+{
+    if (!g_cl_initialized) {
+        return;
+    }
+    sim_cl_set_balancer_enabled(&g_cl, (int32_t)(enabled ? 1 : 0));
+    wasm_pack_bm_state_f32();
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_balancer_enabled(void)
+{
+    if (!g_cl_initialized) {
+        return 0;
+    }
+    return (g_cl.bal_mount_cfg.bal.enabled &&
+            g_cl.bal_mount_cfg.bal.mode != BAL_MODE_NONE) ? 1 : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE

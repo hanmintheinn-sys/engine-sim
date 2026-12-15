@@ -30,6 +30,7 @@
 #include "core_bearing.h"
 #include "core_cooling.h"
 #include "core_block_head.h"
+#include "core_balance_mount.h"
 #include "core_smoke_emissions.h"
 #include "core_harness.h"
 #include "core_ecu_foundation.h"
@@ -164,7 +165,10 @@ typedef enum {
     CL_FAULT_TIMING_JUMPED_TEETH = 17,
     CL_FAULT_DPF_CLOGGED         = 18,
     CL_FAULT_TIMING_SNAPPED      = 19,
-    CL_FAULT_PULLEY_DELAM        = 20
+    CL_FAULT_PULLEY_DELAM        = 20,
+    CL_FAULT_BAL_BELT_BROKEN     = 21,
+    CL_FAULT_BAL_PHASE_180       = 22,
+    CL_FAULT_MOUNT_TORN          = 23
 } SimClEngineFaultId;
 
 /* Double-buffered Socket Snapshot (read from sock_cur, write to sock_next) */
@@ -173,6 +177,7 @@ typedef struct {
     double              omega_crank;
     double              theta_crank;
     double              tau_timing_crank_Nm;
+    double              tau_bal_drag_Nm;
     double              crank_F1_shaking_N;
 
     double              p_cyl_pa[KIN_MAX_CYL];
@@ -343,6 +348,8 @@ typedef struct {
     BearingResult         rod_brg_res[KIN_MAX_CYL];
     CoolingState          cooling;
     BlockHeadState        block_head;
+    BalanceMountCfg       bal_mount_cfg;
+    BalanceMountState     bal_mount;
     SmokeEmissionsState   smoke;
 
     /* Wire & Harness Layer + Virtual ECU */
@@ -449,6 +456,7 @@ void sim_cl_set_harness_act_fault(SimClosedLoop *cl, HarnessActPin pin, WireFaul
 void sim_cl_set_harness_gnd_corroded(SimClosedLoop *cl, int32_t corroded);
 void sim_cl_swap_harness_sens_pins(SimClosedLoop *cl, HarnessSensPin a, HarnessSensPin b);
 void sim_cl_set_engine_fault(SimClosedLoop *cl, SimClEngineFaultId fault_id, double value);
+void sim_cl_set_balancer_enabled(SimClosedLoop *cl, int32_t enabled);
 void sim_cl_clear_dtcs(SimClosedLoop *cl);
 
 #endif /* SIM_ORCHESTRATOR_H */

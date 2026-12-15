@@ -28,6 +28,8 @@ export const SINGLE_ROLE_DEFS = Object.freeze([
     { key: 'acPulley',    canonical: 'AC_PULLEY',    label: 'A/C Pulley',           originPivot: false, rx: /^ac_?pulley$/i },
     { key: 'acClutch',    canonical: 'AC_CLUTCH',    label: 'A/C Clutch Plate',     originPivot: false, rx: /^ac_?clutch$/i },
     { key: 'turboRotor',  canonical: 'TURBO_ROTOR',  label: 'Turbo Rotor/Wheels',   originPivot: false, rx: /^turbo(_?(rotor|wheel|shaft|turbine|comp))?$/i },
+    { key: 'balL',        canonical: 'BALANCER_L',   label: 'Balancer Shaft L',     originPivot: false, rx: /^bal(ancer)?(_?shaft)?_?(l|left|1)$/i },
+    { key: 'balR',        canonical: 'BALANCER_R',   label: 'Balancer Shaft R',     originPivot: false, rx: /^bal(ancer)?(_?shaft)?_?(r|right|2)$/i },
     { key: 'block',       canonical: 'BLK_BLOCK',    label: 'Engine Block (Therm)', originPivot: true,  rx: /^(blk_?block|engine_?block|cylinder_?block)$/i },
     { key: 'head',        canonical: 'BLK_HEAD',     label: 'Cyl Head B1 (Therm)',  originPivot: true,  rx: /^(blk_?head(_?b1)?|cylinder_?head(_?b1)?)$/i },
     { key: 'headB2',      canonical: 'BLK_HEAD_B2',  label: 'Cyl Head B2 (Therm)',  originPivot: true,  rx: /^(blk_?head_?b2|cylinder_?head_?b2)$/i },
@@ -435,6 +437,8 @@ export class GlbRigAdapter {
             acPulley: null,
             acClutch: null,
             turboRotor: null,
+            balL: null,
+            balR: null,
             banks: [],
             piston: new Array(MAX_CYL).fill(null),
             conrod: new Array(MAX_CYL).fill(null),
@@ -633,7 +637,7 @@ export class GlbRigAdapter {
         };
 
         // 1. Bind global rotating assemblies (crank/flywheel at origin; cams/pulleys/turbo at own shaft centerline)
-        const rotKeys = ['crank', 'flywheel', 'pulleyCrank', 'camInB1', 'camExB1', 'camInB2', 'camExB2', 'acPulley', 'acClutch', 'turboRotor'];
+        const rotKeys = ['crank', 'flywheel', 'pulleyCrank', 'camInB1', 'camExB1', 'camInB2', 'camExB2', 'acPulley', 'acClutch', 'turboRotor', 'balL', 'balR'];
         const centerTmp = new THREE.Vector3();
         for (let i = 0; i < rotKeys.length; i++) {
             const key = rotKeys[i];
@@ -841,8 +845,8 @@ export class GlbRigAdapter {
         const p = this.pivots;
         const n = mapper.nCyl;
 
-        this.engineRoot.position.y = mapper.mountY;
-        this.engineRoot.rotation.z = mapper.mountRollZ;
+        this.engineRoot.position.set(mapper.mountX, mapper.mountY, mapper.mountZ);
+        this.engineRoot.rotation.set(mapper.mountPitchX, mapper.mountYawY, mapper.mountRollZ);
 
         if (p.crank)       p.crank.rotation.z       = mapper.crankRotZ;
         if (p.flywheel)    p.flywheel.rotation.z    = mapper.flywheelRotZ;
@@ -857,6 +861,8 @@ export class GlbRigAdapter {
             p.acClutch.position.z = this._acClutchBaseZ + mapper.acClutchAxialZ;
         }
         if (p.turboRotor)  p.turboRotor.rotation.z  = mapper.turboRotZ;
+        if (p.balL)        p.balL.rotation.z        = mapper.balRotL;
+        if (p.balR)        p.balR.rotation.z        = mapper.balRotR;
 
         for (let k = 0; k < n; k++) {
             const yP = mapper.pistonY[k];

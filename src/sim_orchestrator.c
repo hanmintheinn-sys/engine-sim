@@ -1574,6 +1574,7 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
         tau_acc_tot = tau_pr_Nm + cur->brg_tau_total_Nm + cur->oil_tau_drag_Nm +
                       cur->cool_tau_drag_Nm + cur->fuel_out.tau_drive_drag_Nm +
                       cur->tau_alt_drag_Nm + cur->pcv_out.tau_ac_crank_Nm +
+                      cur->tau_bal_drag_Nm +
                       fabs(cur->tau_timing_crank_Nm) + tau_pulley_damp;
     }
 
@@ -1616,7 +1617,10 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
     nxt->theta_crank         = cl->crank.theta;
     nxt->omega_crank         = cl->crank.omega;
     nxt->tau_timing_crank_Nm = cl->timing_drive.tau_drive_Nm / core_max(cl->timing_drive.cfg.ratio, 1.0);
-    nxt->crank_F1_shaking_N  = cl->crank.F1_y + cl->crank.F2_y;
+    core_bm_step(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, &cl->crank,
+                 cl->crank.tau_gas_total + cl->crank.tau_inertia_total, dt_fast);
+    nxt->tau_bal_drag_Nm     = cl->bal_mount.tau_bal_drag_Nm;
+    nxt->crank_F1_shaking_N  = cl->bal_mount.F_net_y;
 
     for (k = 0; k < n_cyl; ++k) {
         const CylinderKin *ck = &cl->crank.cyl[k];
@@ -2777,6 +2781,7 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     core_bearing_default(&cl->rod_brg_geom,  0.048, 0.022, 2.5e-5);
     core_cooling_init(&cl->cooling, WP_DRV_BELT, T0);
     core_bh_init(&cl->block_head, MAT_CAST_IRON, MAT_ALUMINUM_356, T0);
+    core_bm_init(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, cl->block_head.cfg.m_total_kg);
     core_smoke_init(&cl->smoke,
                     is_diesel ? SMOKE_ENG_DIESEL : SMOKE_ENG_GASOLINE,
                     is_diesel ? 1 : 0);
@@ -2833,6 +2838,7 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
 
     core_kin_eval_state(&cl->crank_cfg, &cl->vt_params, cl->sock_next.p_cyl_pa,
                         cl->env.out.p_amb_pa, 0.0, &cl->crank, cl->pose);
+    core_bm_step(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, &cl->crank, 0.0, 0.0);
 
     /* Settle initial double-buffered socket bus so tick 1 has zero startup transients */
     cl->sock_next.env_out             = cl->env.out;
@@ -3211,9 +3217,32 @@ void sim_cl_set_engine_fault(SimClosedLoop *cl, SimClEngineFaultId fault_id, dou
     case CL_FAULT_PULLEY_DELAM:
         cl->pulley.cfg.fault_delaminated = on;
         break;
+    case CL_FAULT_BAL_BELT_BROKEN:
+        cl->bal_mount_cfg.bal.fault_belt_broken = on;
+        break;
+    case CL_FAULT_BAL_PHASE_180:
+        cl->bal_mount_cfg.bal.phase_err_rad = on ? CORE_PI : 0.0;
+        break;
+    case CL_FAULT_MOUNT_TORN:
+        cl->bal_mount_cfg.fault_mount_torn  = on;
+        cl->block_head.cfg.fault_mount_torn = on;
+        cl->pulley.cfg.fault_mount_torn     = on;
+        break;
     default:
         break;
     }
+}
+
+void sim_cl_set_balancer_enabled(SimClosedLoop *cl, int32_t enabled)
+{
+    if (!cl) {
+        return;
+    }
+    if (cl->bal_mount_cfg.bal.mode == BAL_MODE_NONE) {
+        cl->bal_mount_cfg.bal.enabled = 0;
+        return;
+    }
+    cl->bal_mount_cfg.bal.enabled = enabled ? 1 : 0;
 }
 
 void sim_cl_clear_dtcs(SimClosedLoop *cl)

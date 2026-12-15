@@ -63,11 +63,11 @@ def main() -> int:
     assert fixed_total == 1936, f"Expected 1936, got {fixed_total}"
     assert "byteLength < 1936" in ws_bridge_js, "ws_bridge.js must validate >= 1936 B"
 
-    # 3. Verify CMD_* opcodes 1..20
+    # 3. Verify CMD_* opcodes 1..21
     cmds = re.findall(r"(CMD_[A-Z0-9_]+)\s*=\s*(\d+)", ws_server_c)
-    assert len(cmds) == 20, f"Expected 20 CMD opcodes, got {len(cmds)}: {cmds}"
+    assert len(cmds) == 21, f"Expected 21 CMD opcodes, got {len(cmds)}: {cmds}"
     cmd_ids = [int(v) for _, v in cmds]
-    assert cmd_ids == list(range(1, 21)), f"Non-contiguous CMD IDs: {cmd_ids}"
+    assert cmd_ids == list(range(1, 22)), f"Non-contiguous CMD IDs: {cmd_ids}"
 
     # 4. Verify DTC table size and enums
     m_dtc_max = re.search(r"#define\s+ECU_DTC_MAX\s+(\d+)", ecuf_h)
@@ -81,12 +81,12 @@ def main() -> int:
     assert m_min_cells and int(m_min_cells.group(1)) == 4
     assert "SIM_WARN_CFL_SAT" in types_h
 
-    # 6. Verify EngineLayout (10), EcuFuelMode (6), SimClEngineFaultId (21)
+    # 6. Verify EngineLayout (10), EcuFuelMode (6), SimClEngineFaultId (24)
     assert "LAYOUT_V8" in kin_h
     m_fuel = re.search(r"#define\s+ECU_MODE_COUNT\s+(\d+)", ecu_h)
     assert m_fuel and int(m_fuel.group(1)) == 6
     faults = re.findall(r"(CL_FAULT_[A-Z0-9_]+)\s*=\s*(\d+)", orch_h)
-    assert len(faults) == 21, f"Expected 21 CL_FAULT IDs, got {len(faults)}"
+    assert len(faults) == 24, f"Expected 24 CL_FAULT IDs, got {len(faults)}"
 
     print(
         f"Phase 3-5C Doc/Parity Check PASS: "

@@ -74,6 +74,14 @@ def make_box_bank(cx, cy, cz, sx, sy, sz, rot_z_local=0.0, bank_rad=0.0, z_cyl=0
         verts.append(eng_to_autocad_mm(xe, ye, ze))
     return verts, list(BOX_INDICES)
 
+def merge_meshes(*parts_vi):
+    verts, indices = [], []
+    for pv, pi in parts_vi:
+        off = len(verts)
+        verts.extend(pv)
+        indices.extend(idx + off for idx in pi)
+    return verts, indices
+
 def write_glb(out_path, scene_name, parts):
     bin_buf = bytearray()
     buffer_views = []
@@ -176,6 +184,23 @@ def build_engine_glb(tag, geom, intake_tilt_deg=20.0, exhaust_tilt_deg=20.0):
     parts.append(("CRANK_SHAFT", 0, *make_box_bank(0.0, 0.0, z_mid, 0.044, 0.044, z_span + 0.04)))
     parts.append(("FLYWHEEL",    1, *make_box_bank(0.0, 0.0, z_max + 0.075, 0.22, 0.22, 0.024)))
     parts.append(("BLK_BLOCK",   2, *make_box_bank(0.0, 0.095, z_mid, 0.17, 0.17, z_span + 0.02)))
+    if tag == "i4":
+        bal_len = max(0.14, z_span - 0.04)
+        lobe_len = max(0.08, bal_len - 0.036)
+        for bname, sx in (("BALANCER_L", -0.095), ("BALANCER_R", 0.095)):
+            parts.append((bname, 1, *merge_meshes(
+                make_box_bank(sx, 0.035, z_mid, 0.016, 0.016, bal_len),
+                make_box_bank(sx, 0.035, z_mid - 0.5 * bal_len + 0.007, 0.044, 0.044, 0.014),
+                make_box_bank(sx, 0.035 + 0.012, z_mid + 0.010, 0.022, 0.020, lobe_len),
+            )))
+    elif tag == "v6":
+        z_arm = max(0.5 * (z_max - z_min), 0.085)
+        bal_len = max(0.22, 2.0 * z_arm + 0.03)
+        parts.append(("BALANCER_L", 1, *merge_meshes(
+            make_box_bank(-0.085, 0.040, z_mid, 0.016, 0.016, bal_len),
+            make_box_bank(-0.085, 0.040 + 0.012, z_mid + z_arm, 0.022, 0.020, 0.036),
+            make_box_bank(-0.085, 0.040 - 0.012, z_mid - z_arm, 0.022, 0.020, 0.036),
+        )))
 
     # Group banks (Inline: 1 bank; V6/V8: 2 banks)
     banks_present = sorted({round(c["bank"], 4) for c in cyls})

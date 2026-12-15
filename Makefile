@@ -41,6 +41,7 @@ CORE_SRCS := \
 	src/core_bearing.c \
 	src/core_cooling.c \
 	src/core_block_head.c \
+	src/core_balance_mount.c \
 	src/core_smoke_emissions.c \
 	src/core_harness.c \
 	src/core_ecu_foundation.c \
@@ -62,6 +63,7 @@ TEST_4A_BIN := $(BUILD_DIR)/test_universal_4a
 TEST_4B_BIN := $(BUILD_DIR)/test_sil_4b
 TEST_5C_BIN := $(BUILD_DIR)/test_phase5c_closed_loop
 TEST_WSA_BIN := $(BUILD_DIR)/test_workstream_a
+TEST_BM_BIN := $(BUILD_DIR)/test_balance_mount
 SERVER_BIN  := $(BUILD_DIR)/engine_ws_server
 TEST_P_OBJ  := $(BUILD_DIR)/test_p_series.o
 TEST_T_OBJ  := $(BUILD_DIR)/test_t_series.o
@@ -72,9 +74,10 @@ TEST_4A_OBJ := $(BUILD_DIR)/test_universal_4a.o
 TEST_4B_OBJ := $(BUILD_DIR)/test_sil_4b.o
 TEST_5C_OBJ := $(BUILD_DIR)/test_phase5c_closed_loop.o
 TEST_WSA_OBJ := $(BUILD_DIR)/test_workstream_a.o
+TEST_BM_OBJ := $(BUILD_DIR)/test_balance_mount.o
 BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
 SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
-DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d)
+DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d)
 
 .PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean
 
@@ -114,6 +117,9 @@ $(TEST_5C_OBJ): tests/test_phase5c_closed_loop.c | $(BUILD_DIR)
 $(TEST_WSA_OBJ): tests/test_workstream_a.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(TEST_BM_OBJ): tests/test_balance_mount.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(TEST_P_BIN): $(CORE_OBJS) $(TEST_P_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
@@ -139,6 +145,9 @@ $(TEST_5C_BIN): $(CORE_OBJS) $(TEST_5C_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 $(TEST_WSA_BIN): $(CORE_OBJS) $(TEST_WSA_OBJ)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_BM_BIN): $(CORE_OBJS) $(TEST_BM_OBJ)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 
@@ -283,3 +292,14 @@ test_geom: wasm
 .PHONY: test_wave
 test_wave: server wasm
 	node tests/test_1d_wave_vis.mjs /tmp/engine_ws_server
+
+.PHONY: test_balance test_balance_mount
+test_balance_mount: $(TEST_BM_BIN)
+	@if [ -x ./$(TEST_BM_BIN) ]; then \
+		./$(TEST_BM_BIN); \
+	else \
+		cp $(TEST_BM_BIN) /tmp/test_balance_mount && chmod +x /tmp/test_balance_mount && \
+		/tmp/test_balance_mount; \
+	fi
+
+test_balance: test_balance_mount
