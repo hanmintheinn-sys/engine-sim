@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hmtech.io/schemas/geometry-registry/v1.1/GEOMETRY_REGISTRY_SCHEMA.json",
+  "title": "HM TECH Geometry & Animation Registry Schema (Proposal v1.1)",
+  "description": "Declarative CAD/GLB-to-Physics decoupling registry replacing regex-only node discovery and implicit coordinate assumptions. Binds CAD/STEP/HM-Part-Factory .glb assets to read-only Physics State Interface channels in Canonical Engine Frame (+X lateral right, +Y inline cylinder bore up, +Z crank front-to-rear, meters, radians).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "assetMetadata",
+    "coordinateMapping",
+    "valvetrainRig",
+    "components",
+    "joints",
+    "physicsBindings",
+    "shaderHooks"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "hmtech.geometry_registry.v1.1"
+    },
+    "assetMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assetId", "engineProfileId", "glbUri", "authoringUnits", "unitScaleToMeters"],
+      "properties": {
+        "assetId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$" },
+        "engineProfileId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$" },
+        "glbUri": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "glbSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "generator": { "type": "string", "maxLength": 128 },
+        "authoringUnits": { "type": "string", "enum": ["m", "cm", "mm", "in"] },
+        "unitScaleToMeters": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 10.0 }
+      }
+    },
+    "coordinateMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Explicit SO(3) mapping p_eng = basisMatrix3x3 * (unitScaleToMeters * p_cad) + originOffsetM with det(basisMatrix3x3) == +1.",
+      "required": ["sourceFrame", "targetFrame", "basisMatrix3x3", "originOffsetM", "restPoseMode"],
+      "properties": {
+        "sourceFrame": {
+          "type": "string",
+          "enum": [
+            "ENGINE_Z_AXIAL",
+            "FACTORY_OPTION_A_X_AXIAL",
+            "AUTOCAD_ZUP_MM_CRANK_Y",
+            "AUTOCAD_ZUP_MM_CRANK_X",
+            "CUSTOM"
+          ]
+        },
+        "targetFrame": {
+          "type": "string",
+          "const": "ENGINE_Z_AXIAL_Y_UP_M"
+        },
+        "basisMatrix3x3": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "description": "Row-major 3x3 proper orthogonal rotation matrix (det = +1, ||R^T R - I||_inf < 1e-9).",
+          "items": { "type": "number", "minimum": -1.0, "maximum": 1.0 }
+        },
+        "originOffsetM": { "$ref": "#/$defs/vec3" },
+        "restPoseMode": {
+          "type": "string",
+          "enum": ["assembled_theta0", "local_origin", "cad_zero"]
+        }
+      }
+    },
+    "valvetrainRig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "intakeTiltDeg", "exhaustTiltDeg", "mirrorVBank"],
+      "properties": {
+        "type": { "type": "string", "enum": ["DOHC", "SOHC", "OHV"] },
+        "intakeTiltDeg": { "type": "number", "minimum": -45.0, "maximum": 45.0 },
+        "exhaustTiltDeg": { "type": "number", "minimum": -45.0, "maximum": 45.0 },
+        "mirrorVBank": { "type": "boolean" }
+      }
+    },
+    "components": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "description": "Explicit mapping from GLB scene node names to canonical Twin component IDs and roles (replaces regex heuristics).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["componentId", "glbNodeName", "role", "pivotMode"],
+        "properties": {
+          "componentId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+          "glbNodeName": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "role": {
+            "type": "string",
+            "enum": [
+              "CRANK_SHAFT", "FLYWHEEL", "PULLEY_CRANK",
+              "CAM_IN_B1", "CAM_EX_B1", "CAM_IN_B2", "CAM_EX_B2",
+              "AC_PULLEY", "AC_CLUTCH", "TURBO_ROTOR",
+              "BALANCER_L", "BALANCER_R",
+              "BLK_BLOCK", "BLK_HEAD", "BLK_HEAD_B2",
+              "PISTON", "CONROD", "VALVE_IN", "VALVE_EX",
+              "RUNNER_IN", "RUNNER_EX", "CHAMBER_FX",
+              "MOUNT_POINT", "STATIC_CHASSIS"
+            ]
+          },
+          "cylIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
+          "bankIndex": { "type": "integer", "minimum": 0, "maximum": 1 },
+          "mountIndex": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "parentComponentId": { "type": ["string", "null"] },
+          "pivotMode": { "type": "string", "enum": ["origin", "bbox_center", "explicit_local", "kinematic_wristpin"] },
+          "explicitPivotEngineM": { "$ref": "#/$defs/vec3" }
+        }
+      }
+    },
+    "joints": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jointId", "jointType", "parentComponentId", "childComponentId", "axisEngine"],
+        "properties": {
+          "jointId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+          "jointType": { "type": "string", "enum": ["revolute", "prismatic", "rigid", "6dof_mount"] },
+          "parentComponentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "childComponentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "anchorEngineM": { "$ref": "#/$defs/vec3" },
+          "axisEngine": { "$ref": "#/$defs/vec3" },
+          "minLimit": { "type": "number" },
+          "maxLimit": { "type": "number" }
+        }
+      }
+    },
+    "physicsBindings": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 512,
+      "description": "Read-only bindings from Physics State Interface channels to component/joint transforms. Presentation MUST NEVER write back to Physics Core.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bindingId", "targetComponentId", "targetProperty", "sourceChannel", "scale", "offset"],
+        "properties": {
+          "bindingId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+          "readOnly": { "type": "boolean", "const": true },
+          "targetComponentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "targetProperty": {
+            "type": "string",
+            "enum": [
+              "position.x", "position.y", "position.z",
+              "rotation.x", "rotation.y", "rotation.z",
+              "stemVector.lift"
+            ]
+          },
+          "sourceChannel": {
+            "type": "string",
+            "pattern": "^(crank\\.(theta|omega)|pose\\[\\d+\\]\\.(y_piston|phi_conrod|lift_in|lift_ex)|bm\\.(disp_x|disp_y|disp_z|roll_z|pitch_x|yaw_y|theta_bal_L|theta_bal_R)|aux\\.(cam_rad|turbo_rad|ac_clutch_z|ac_rot_z))$"
+          },
+          "scale": { "type": "number", "minimum": -100.0, "maximum": 100.0 },
+          "offset": { "type": "number", "minimum": -100.0, "maximum": 100.0 }
+        }
+      }
+    },
+    "shaderHooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thermalHooks", "chamberFxHooks", "runnerWave1D"],
+      "properties": {
+        "thermalHooks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["componentId", "sourceTempChannel", "coldK", "hotK", "emissiveRgb"],
+            "properties": {
+              "componentId": { "type": "string" },
+              "sourceTempChannel": { "type": "string", "enum": ["t_block_K", "t_head_K", "exh_T_avg_K", "t_coolant_K", "t_oil_K"] },
+              "coldK": { "type": "number", "minimum": 200.0, "maximum": 1200.0 },
+              "hotK": { "type": "number", "minimum": 250.0, "maximum": 1800.0 },
+              "emissiveRgb": { "$ref": "#/$defs/rgb01" }
+            }
+          }
+        },
+        "chamberFxHooks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["componentId", "cylIndex", "tempChannel", "sparkChannel"],
+            "properties": {
+              "componentId": { "type": "string" },
+              "cylIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "tempChannel": { "type": "string", "pattern": "^cyl\\[\\d+\\]\\.T_cyl_K$" },
+              "sparkChannel": { "type": "string", "pattern": "^cyl\\[\\d+\\]\\.spark_on$" }
+            }
+          }
+        },
+        "runnerWave1D": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "intakeScaleKpa", "exhaustScaleKpa", "flipIntake", "flipExhaust", "centerlinesCad"],
+          "properties": {
+            "mode": { "type": "string", "enum": ["emissive", "xray", "off"] },
+            "intakeScaleKpa": { "type": "number", "minimum": 1.0, "maximum": 500.0 },
+            "exhaustScaleKpa": { "type": "number", "minimum": 1.0, "maximum": 1000.0 },
+            "flipIntake": { "type": "boolean" },
+            "flipExhaust": { "type": "boolean" },
+            "centerlinesCad": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 128,
+                "items": { "$ref": "#/$defs/vec3Unbounded" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": -100.0, "maximum": 100.0 }
+    },
+    "vec3Unbounded": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "rgb01": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+    }
+  }
+}

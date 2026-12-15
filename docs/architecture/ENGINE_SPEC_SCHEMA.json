@@ -1,0 +1,579 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hmtech.io/schemas/engine-spec/v1.1/ENGINE_SPEC_SCHEMA.json",
+  "title": "HM TECH Universal ICE Engine Specification (Proposal v1.1)",
+  "description": "Strict SI declarative engine configuration schema parsed in Host JS/Python init-time ONLY and lowered into fixed-size, zero-malloc C99 POD structs (SimClosedLoop / CrankConfig / BalanceMountCfg / ValvetrainEditableCfg / FuelDeliveryCfg / CombustionCfg / EcuCtrlCfg / HarnessCfg). All numeric bounds are hard validation limits: out-of-range values MUST fail validation with SIM_ERR_CONFIG rather than being silently clamped.",
+  "type": "object",
+  "additionalProperties": false,
+  "x-c99-lowering": {
+    "targetAbi": "hmtech.c99.pod.v1",
+    "zeroMalloc": true,
+    "unitSystem": "SI_STRICT",
+    "fixedCapacities": {
+      "KIN_MAX_CYL": 16,
+      "KIN_MAX_PINS": 16,
+      "KIN_MAX_CW": 16,
+      "BM_MAX_MOUNTS": 4,
+      "PIPE_MIN_RUNNER_CELLS": 4,
+      "PIPE_MAX_CELLS": 4096,
+      "ECU_TBL_N": 16,
+      "ECU_DTC_MAX": 18,
+      "HARNESS_SENS_COUNT": 10,
+      "HARNESS_ACT_COUNT": 8
+    },
+    "validationPolicy": "FAIL_LOUD_NO_SILENT_CLAMP"
+  },
+  "required": [
+    "schemaVersion",
+    "engineId",
+    "units",
+    "layout",
+    "crankConrodPiston",
+    "valvetrain",
+    "gasPath1D",
+    "combustionAndFuel",
+    "turboWastegate",
+    "coolingAndLubrication",
+    "balanceAndMounts",
+    "electricalAndSensors",
+    "ecuCalibration"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "hmtech.engine_spec.v1.1"
+    },
+    "engineId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 1024
+    },
+    "units": {
+      "type": "string",
+      "const": "SI",
+      "description": "Immutable SI invariant: m, kg, s, Pa, K, J, W, N*m, rad, rad/s, Ohm, F, H, V, A."
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to CrankConfig layout, cylinder geometry, shared crankpins, firing offsets, and counterweights (src/core_kin.h:21-44).",
+      "required": ["layoutType", "nCylinders", "nPins", "nStrokes", "cylinders"],
+      "properties": {
+        "layoutType": {
+          "type": "string",
+          "enum": ["1CYL", "I2", "V2", "I3", "I4", "V4", "I5", "I6", "V6", "V8", "CUSTOM"]
+        },
+        "nCylinders": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "nPins": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "nStrokes": {
+          "type": "integer",
+          "enum": [2, 4]
+        },
+        "borePitchM": {
+          "type": "number",
+          "exclusiveMinimum": 0.02,
+          "maximum": 0.50
+        },
+        "cylinders": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "description": "Length MUST equal nCylinders; satisfies fmod(fireOffsetRad + pinPhaseRad - bankAngleRad, 2*pi) == 0 within 1e-9 rad (core_kin.c:74-82).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cylIndex", "pinId", "bankAngleRad", "pinPhaseRad", "fireOffsetRad", "zPosM"],
+            "properties": {
+              "cylIndex": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "pinId": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "bankAngleRad": { "type": "number", "minimum": -3.141592653589793, "maximum": 3.141592653589793 },
+              "pinPhaseRad": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 6.283185307179586 },
+              "fireOffsetRad": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 12.566370614359172 },
+              "zPosM": { "type": "number", "minimum": -3.0, "maximum": 3.0 }
+            }
+          }
+        },
+        "counterweights": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mrKgM", "phaseRad", "zPosM"],
+            "properties": {
+              "mrKgM": { "type": "number", "minimum": 0.0, "maximum": 5.0 },
+              "phaseRad": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 6.283185307179586 },
+              "zPosM": { "type": "number", "minimum": -3.0, "maximum": 3.0 }
+            }
+          }
+        }
+      }
+    },
+    "crankConrodPiston": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to CrankConfig, CrankEditableCfg, PistonRingCfg, FlywheelCfg (core_kin.h, core_piston_ring.h, core_flywheel_starter.h). Requires conrodLengthM > 0.5*strokeM + |wristPinOffsetM|.",
+      "required": [
+        "boreM", "strokeM", "conrodLengthM", "wristPinOffsetM", "compressionRatio",
+        "pistonMassKg", "rodMassKg", "rodComRatio", "crankInertiaKgM2"
+      ],
+      "properties": {
+        "boreM": { "type": "number", "minimum": 0.025, "maximum": 0.300 },
+        "strokeM": { "type": "number", "minimum": 0.025, "maximum": 0.350 },
+        "conrodLengthM": { "type": "number", "minimum": 0.050, "maximum": 0.800 },
+        "wristPinOffsetM": { "type": "number", "minimum": -0.020, "maximum": 0.020 },
+        "compressionRatio": { "type": "number", "exclusiveMinimum": 1.0, "maximum": 30.0 },
+        "pistonMassKg": { "type": "number", "minimum": 0.05, "maximum": 10.0 },
+        "rodMassKg": { "type": "number", "minimum": 0.08, "maximum": 15.0 },
+        "rodComRatio": { "type": "number", "exclusiveMinimum": 0.0, "exclusiveMaximum": 1.0 },
+        "crankInertiaKgM2": { "type": "number", "exclusiveMinimum": 0.001, "maximum": 20.0 },
+        "pistonSkirtColdDiamM": { "type": "number", "minimum": 0.024, "maximum": 0.300 },
+        "pistonCtePerK": { "type": "number", "minimum": 5.0e-6, "maximum": 40.0e-6 },
+        "ringEndGapM": { "type": "number", "minimum": 0.00005, "maximum": 0.002 },
+        "ringTensionN": { "type": "number", "minimum": 2.0, "maximum": 100.0 },
+        "journals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dMainM": { "type": "number", "minimum": 0.020, "maximum": 0.200 },
+            "lMainM": { "type": "number", "minimum": 0.010, "maximum": 0.120 },
+            "cMainM": { "type": "number", "minimum": 5.0e-6, "maximum": 2.0e-4 },
+            "dRodM": { "type": "number", "minimum": 0.018, "maximum": 0.180 },
+            "lRodM": { "type": "number", "minimum": 0.010, "maximum": 0.120 },
+            "cRodM": { "type": "number", "minimum": 5.0e-6, "maximum": 2.0e-4 }
+          }
+        },
+        "flywheel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "outerDiamM": { "type": "number", "minimum": 0.12, "maximum": 0.70 },
+            "massKg": { "type": "number", "minimum": 1.0, "maximum": 80.0 },
+            "inertiaKgM2": { "type": "number", "minimum": 0.01, "maximum": 5.0 },
+            "ringGearTeeth": { "type": "integer", "minimum": 60, "maximum": 220 }
+          }
+        }
+      }
+    },
+    "valvetrain": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to ValvetrainParams, ValvetrainEditableCfg, TimingDriveCfg (core_valve_kin.h, core_timing_drive.h).",
+      "required": [
+        "arch", "follower", "intakeLobe", "exhaustLobe",
+        "intakeValveCount", "exhaustValveCount", "intakeValveDiamM", "exhaustValveDiamM",
+        "springPreloadN", "springRateNm", "recessClearanceM", "timingDrive"
+      ],
+      "properties": {
+        "arch": { "type": "string", "enum": ["OHV_INBLOCK", "SOHC", "DOHC"] },
+        "follower": { "type": "string", "enum": ["FLAT", "ROLLER", "BUCKET"] },
+        "lsaDeg": { "type": "number", "minimum": 90.0, "maximum": 135.0 },
+        "cantAngleDeg": { "type": "number", "minimum": -45.0, "maximum": 45.0 },
+        "intakeValveCount": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "exhaustValveCount": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "intakeValveDiamM": { "type": "number", "minimum": 0.012, "maximum": 0.090 },
+        "exhaustValveDiamM": { "type": "number", "minimum": 0.010, "maximum": 0.080 },
+        "valveDischargeCoeff": { "type": "number", "minimum": 0.30, "maximum": 0.90 },
+        "springPreloadN": { "type": "number", "minimum": 50.0, "maximum": 1500.0 },
+        "springRateNm": { "type": "number", "minimum": 5000.0, "maximum": 200000.0 },
+        "effectiveMassKg": { "type": "number", "minimum": 0.03, "maximum": 0.60 },
+        "recessClearanceM": { "type": "number", "minimum": 0.0, "maximum": 0.015 },
+        "intakeLobe": { "$ref": "#/$defs/camLobe" },
+        "exhaustLobe": { "$ref": "#/$defs/camLobe" },
+        "timingDrive": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["driveType", "zCrank", "zCam", "kDriveNmRad", "cDriveNmsRad", "jCamKgM2"],
+          "properties": {
+            "driveType": { "type": "string", "enum": ["BELT", "CHAIN", "GEAR"] },
+            "zCrank": { "type": "integer", "minimum": 12, "maximum": 60 },
+            "zCam": { "type": "integer", "minimum": 24, "maximum": 120 },
+            "kDriveNmRad": { "type": "number", "minimum": 100.0, "maximum": 50000.0 },
+            "cDriveNmsRad": { "type": "number", "minimum": 0.01, "maximum": 50.0 },
+            "jCamKgM2": { "type": "number", "minimum": 1.0e-4, "maximum": 0.2 },
+            "backlashRad": { "type": "number", "minimum": 0.0, "maximum": 0.05 }
+          }
+        }
+      }
+    },
+    "gasPath1D": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to IntakeAirCfg and 1D HLLC Euler Pipe1D runners (core_pipe1d.h, core_intake_air.h). Enforces PIPE_MIN_RUNNER_CELLS >= 4 and CFL <= 0.95.",
+      "required": [
+        "enable1dEuler", "throttleType", "idleSysType", "throttleDiamM",
+        "intakePlenumVolM3", "exhaustPlenumVolM3", "intakeRunner", "exhaustRunner"
+      ],
+      "properties": {
+        "enable1dEuler": { "type": "boolean" },
+        "throttleType": { "type": "string", "enum": ["CABLE", "ETC", "CARB_SLIDE", "DIESEL_NONE"] },
+        "idleSysType": { "type": "string", "enum": ["NONE_ETC", "IACV_STEPPER", "IACV_PWM_ROTARY", "WAX_THERMO", "AIR_SCREW"] },
+        "throttleDiamM": { "type": "number", "minimum": 0.015, "maximum": 0.150 },
+        "throttleCd": { "type": "number", "minimum": 0.40, "maximum": 0.95 },
+        "intakePlenumVolM3": { "type": "number", "minimum": 0.0002, "maximum": 0.050 },
+        "exhaustPlenumVolM3": { "type": "number", "minimum": 0.0002, "maximum": 0.050 },
+        "cflTarget": { "type": "number", "minimum": 0.10, "maximum": 0.95 },
+        "maxSubsteps": { "type": "integer", "minimum": 8, "maximum": 64 },
+        "intakeRunner": { "$ref": "#/$defs/runner1D" },
+        "exhaustRunner": { "$ref": "#/$defs/runner1D" }
+      }
+    },
+    "combustionAndFuel": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Unifies EcuFuelMode (6 modes), FuelDeliveryCfg, FuelSysParams, and CombustionCfg (core_ecu.h, core_fuel_delivery.h, core_combustion.h, core_comb.h).",
+      "required": [
+        "fuelMode", "fuelKind", "thermoModel", "afrStoich", "lhvJKg",
+        "fuelDensityKgM3", "pInjMinPa", "pInjMaxPa", "pRailRefPa", "injFlowRefKgS",
+        "wiebeA", "wiebeM", "combEff"
+      ],
+      "properties": {
+        "fuelMode": {
+          "type": "string",
+          "enum": ["SI_PFI", "CRDI_DIESEL", "SI_GDI", "CI_VE_ROTARY", "CI_INLINE_PUMP", "CI_PDE_EUI"]
+        },
+        "fuelKind": { "type": "string", "enum": ["GASOLINE", "DIESEL", "E85", "IC8H18", "NC7H16"] },
+        "thermoModel": { "type": "string", "enum": ["NASA7_9SPECIES", "VARIABLE_CV_AIR"] },
+        "htModel": { "type": "string", "enum": ["WOSCHNI", "HOHENBERG", "NONE"] },
+        "afrStoich": { "type": "number", "minimum": 5.0, "maximum": 25.0 },
+        "lhvJKg": { "type": "number", "minimum": 15.0e6, "maximum": 60.0e6 },
+        "ron": { "type": "number", "minimum": 0.0, "maximum": 120.0 },
+        "fuelDensityKgM3": { "type": "number", "minimum": 600.0, "maximum": 950.0 },
+        "bulkModulusPa": { "type": "number", "minimum": 0.5e9, "maximum": 3.0e9 },
+        "pInjMinPa": { "type": "number", "minimum": 1.0e5, "maximum": 3.0e8 },
+        "pInjMaxPa": { "type": "number", "minimum": 1.0e5, "maximum": 3.0e8 },
+        "pRailRefPa": { "type": "number", "minimum": 1.0e5, "maximum": 3.0e8 },
+        "injFlowRefKgS": { "type": "number", "exclusiveMinimum": 1.0e-5, "maximum": 0.5 },
+        "railVolM3": { "type": "number", "minimum": 5.0e-6, "maximum": 1.0e-3 },
+        "tauRailS": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
+        "wallWettingX": { "type": "number", "minimum": 0.0, "maximum": 0.9 },
+        "wallWettingTauS": { "type": "number", "minimum": 0.005, "maximum": 2.0 },
+        "wiebeA": { "type": "number", "minimum": 1.0, "maximum": 10.0 },
+        "wiebeM": { "type": "number", "minimum": 0.2, "maximum": 6.0 },
+        "siIgnDelayDeg": { "type": "number", "minimum": 0.0, "maximum": 20.0 },
+        "siBurnDurDeg": { "type": "number", "minimum": 10.0, "maximum": 120.0 },
+        "ciPremixDurDeg": { "type": "number", "minimum": 2.0, "maximum": 40.0 },
+        "ciDiffDurDeg": { "type": "number", "minimum": 10.0, "maximum": 120.0 },
+        "ciDiffM": { "type": "number", "minimum": 0.2, "maximum": 4.0 },
+        "idModel": { "type": "string", "enum": ["NONE", "DOUAUD_EYZAT", "WOLFER", "ARRHENIUS"] },
+        "combEff": { "type": "number", "minimum": 0.5, "maximum": 1.0 },
+        "phiSmokeLimit": { "type": "number", "minimum": 0.4, "maximum": 1.5 },
+        "phiRichClamp": { "type": "number", "minimum": 1.0, "maximum": 3.0 },
+        "hasDpf": { "type": "boolean" }
+      }
+    },
+    "turboWastegate": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to ExhaustTurboCfg / TurboState (core_exhaust_turbo.h, core_turbo.h).",
+      "required": ["enabled", "jTurboKgM2", "aTurbEffM2", "aWgMaxM2", "etaTurb", "etaComp", "prCompMax", "pOverboostPa"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "jTurboKgM2": { "type": "number", "minimum": 1.0e-6, "maximum": 0.05 },
+        "aTurbEffM2": { "type": "number", "minimum": 1.0e-5, "maximum": 5.0e-3 },
+        "aWgMaxM2": { "type": "number", "minimum": 0.0, "maximum": 5.0e-3 },
+        "etaTurb": { "type": "number", "minimum": 0.30, "maximum": 0.92 },
+        "etaComp": { "type": "number", "minimum": 0.30, "maximum": 0.90 },
+        "etaIntercooler": { "type": "number", "minimum": 0.0, "maximum": 0.98 },
+        "omegaPrRefRadS": { "type": "number", "minimum": 1000.0, "maximum": 35000.0 },
+        "omegaMaxRadS": { "type": "number", "minimum": 2000.0, "maximum": 45000.0 },
+        "prCompMax": { "type": "number", "minimum": 1.0, "maximum": 6.0 },
+        "pWgCrackPa": { "type": "number", "minimum": 1.0e5, "maximum": 5.0e5 },
+        "pWgFullPa": { "type": "number", "minimum": 1.0e5, "maximum": 6.0e5 },
+        "pOverboostPa": { "type": "number", "minimum": 1.1e5, "maximum": 6.0e5 },
+        "aEgrMaxM2": { "type": "number", "minimum": 0.0, "maximum": 2.0e-3 }
+      }
+    },
+    "coolingAndLubrication": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to BlockHeadCfg, CoolingCfg, OilConfig, OilCircuitCfg, BearingGeom (core_block_head.h, core_cooling.h, core_oil.h, core_oil_circuit.h, core_bearing.h).",
+      "required": ["blockMaterial", "headMaterial", "volBlockMetalM3", "volHeadMetalM3", "oilGrade", "coolantPumpDrive", "oilPumpDrive"],
+      "properties": {
+        "blockMaterial": { "type": "string", "enum": ["CAST_IRON", "ALUMINUM_356", "CGI_IRON", "BILLET_6061"] },
+        "headMaterial": { "type": "string", "enum": ["CAST_IRON", "ALUMINUM_356", "CGI_IRON", "BILLET_6061"] },
+        "volBlockMetalM3": { "type": "number", "minimum": 0.001, "maximum": 0.25 },
+        "volHeadMetalM3": { "type": "number", "minimum": 0.0005, "maximum": 0.15 },
+        "mInternalsKg": { "type": "number", "minimum": 5.0, "maximum": 500.0 },
+        "coolantPumpDrive": { "type": "string", "enum": ["BELT", "TIMING_BELT", "GEAR", "ELECTRIC"] },
+        "thermostatCrackK": { "type": "number", "minimum": 330.0, "maximum": 375.0 },
+        "thermostatFullK": { "type": "number", "minimum": 340.0, "maximum": 385.0 },
+        "pCapGaugePa": { "type": "number", "minimum": 0.0, "maximum": 2.5e5 },
+        "tOverheatK": { "type": "number", "minimum": 365.0, "maximum": 415.0 },
+        "oilGrade": { "type": "string", "enum": ["SAE_0W20", "SAE_5W30", "SAE_10W40", "SAE_15W50"] },
+        "oilPumpDrive": { "type": "string", "enum": ["CRANK_DIRECT", "CHAIN", "GEAR", "CAM_SHAFT", "ELECTRIC"] },
+        "oilReliefCrackPa": { "type": "number", "minimum": 1.5e5, "maximum": 10.0e5 },
+        "oilMinDiagPa": { "type": "number", "minimum": 3.0e4, "maximum": 3.0e5 }
+      }
+    },
+    "balanceAndMounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to BalanceMountCfg / BalancerCfg / EngineMountPoint (core_balance_mount.h:18-70).",
+      "required": ["balancerMode", "balancerEnabled", "mStaticKg", "cg0M", "inertiaPrincipalKgM2", "mounts"],
+      "properties": {
+        "balancerMode": { "type": "string", "enum": ["NONE", "2X_TWIN", "1X_COUPLE", "1X_FORCE"] },
+        "balancerEnabled": { "type": "boolean" },
+        "speedRatio": { "type": "number", "minimum": 0.0, "maximum": 4.0 },
+        "mrPerWeightKgM": { "type": "number", "minimum": 0.0, "maximum": 0.5 },
+        "phaseBaseRad": { "type": "number", "minimum": -3.141592653589793, "maximum": 3.141592653589793 },
+        "zArmM": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "mStaticKg": { "type": "number", "minimum": 10.0, "maximum": 2000.0 },
+        "cg0M": { "$ref": "#/$defs/vec3" },
+        "inertiaPrincipalKgM2": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Ixx", "Iyy", "Izz"],
+          "properties": {
+            "Ixx": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 500.0 },
+            "Iyy": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 500.0 },
+            "Izz": { "type": "number", "exclusiveMinimum": 0.05, "maximum": 500.0 }
+          }
+        },
+        "mounts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["positionM", "stiffnessNm", "dampingNsm"],
+            "properties": {
+              "positionM": { "$ref": "#/$defs/vec3" },
+              "stiffnessNm": { "$ref": "#/$defs/vec3Positive" },
+              "dampingNsm": { "$ref": "#/$defs/vec3NonNeg" }
+            }
+          }
+        }
+      }
+    },
+    "electricalAndSensors": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to ElecPowerSystem, TriggerWheelCfg, EcuCfg, HarnessCfg (core_elec_power.h, core_trigger_wheel.h, core_harness.h).",
+      "required": ["ckpWheel", "cmpWheel", "battery", "starter", "alternator", "harness"],
+      "properties": {
+        "ckpWheel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nTeeth", "nMissing", "sensorType", "tdcOffsetDeg", "airgapM"],
+          "properties": {
+            "nTeeth": { "type": "integer", "minimum": 4, "maximum": 120 },
+            "nMissing": { "type": "integer", "minimum": 0, "maximum": 6 },
+            "nExtra": { "type": "integer", "minimum": 0, "maximum": 2 },
+            "sensorType": { "type": "string", "enum": ["VR", "HALL"] },
+            "tdcOffsetDeg": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 360.0 },
+            "airgapM": { "type": "number", "minimum": 0.0002, "maximum": 0.005 },
+            "outerDiamM": { "type": "number", "minimum": 0.05, "maximum": 0.45 }
+          }
+        },
+        "cmpWheel": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nTeeth", "nMissing", "sensorType", "refRiseDeg", "corrTolDeg"],
+          "properties": {
+            "nTeeth": { "type": "integer", "minimum": 1, "maximum": 24 },
+            "nMissing": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "sensorType": { "type": "string", "enum": ["HALL", "VR"] },
+            "refRiseDeg": { "type": "number", "minimum": -1.0, "exclusiveMaximum": 720.0 },
+            "corrTolDeg": { "type": "number", "minimum": 1.0, "maximum": 45.0 }
+          }
+        },
+        "battery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nSeries", "cellCapacityC", "rCellRefOhm"],
+          "properties": {
+            "nSeries": { "type": "integer", "minimum": 3, "maximum": 24 },
+            "nParallel": { "type": "integer", "minimum": 1, "maximum": 8 },
+            "cellCapacityC": { "type": "number", "minimum": 1.0e4, "maximum": 2.0e6 },
+            "rCellRefOhm": { "type": "number", "minimum": 1.0e-4, "maximum": 0.1 }
+          }
+        },
+        "starter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gearRatio", "kTNmPerA", "kEVsPerRad", "rArmatureOhm"],
+          "properties": {
+            "gearRatio": { "type": "number", "minimum": 5.0, "maximum": 40.0 },
+            "kTNmPerA": { "type": "number", "minimum": 0.005, "maximum": 0.5 },
+            "kEVsPerRad": { "type": "number", "minimum": 0.005, "maximum": 0.5 },
+            "rArmatureOhm": { "type": "number", "minimum": 0.002, "maximum": 0.5 }
+          }
+        },
+        "alternator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["beltRatio", "iMaxA", "vSetRefV"],
+          "properties": {
+            "beltRatio": { "type": "number", "minimum": 1.0, "maximum": 5.0 },
+            "iMaxA": { "type": "number", "minimum": 20.0, "maximum": 350.0 },
+            "vSetRefV": { "type": "number", "minimum": 11.0, "maximum": 30.0 }
+          }
+        },
+        "harness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["gndStrapLengthM", "gndStrapAreaM2", "differentialSensorPins"],
+          "properties": {
+            "gndStrapLengthM": { "type": "number", "minimum": 0.05, "maximum": 3.0 },
+            "gndStrapAreaM2": { "type": "number", "minimum": 2.0e-6, "maximum": 1.0e-4 },
+            "differentialSensorPins": {
+              "type": "array",
+              "items": { "type": "string", "enum": ["CKP", "CMP", "MAP", "TPS1", "TPS2", "CLT", "IAT", "O2", "KNOCK", "VBATT", "OIL_P", "RAIL_P", "BOOST_P", "APP1", "APP2"] },
+              "uniqueItems": true
+            }
+          }
+        }
+      }
+    },
+    "ecuCalibration": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Maps to EcuCtrlCfg / Table2D16x16 (core_ecu_control.h, core_ecu.h). Axes MUST be strictly monotonic ascending.",
+      "required": [
+        "rpmAxis", "loadAxisPa", "veMap", "ignAdvMapDeg",
+        "vbatAxisV", "dwellTableS", "injDeadTableS",
+        "idleRpmWarm", "idleRpmCold", "rpmRevLimit", "rpmRevHyst", "limpLimits"
+      ],
+      "properties": {
+        "rpmAxis": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 16,
+          "items": { "type": "number", "minimum": 200.0, "maximum": 20000.0 }
+        },
+        "loadAxisPa": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 16,
+          "items": { "type": "number", "minimum": 1.0e4, "maximum": 6.0e5 }
+        },
+        "veMap": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 16,
+          "description": "Row-major [loadIdx][rpmIdx] volumetric efficiency in [0.05, 1.50].",
+          "items": {
+            "type": "array",
+            "minItems": 5,
+            "maxItems": 16,
+            "items": { "type": "number", "minimum": 0.05, "maximum": 1.50 }
+          }
+        },
+        "ignAdvMapDeg": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 16,
+          "description": "Row-major [loadIdx][rpmIdx] spark/injection advance deg BTDC in [-15, 60].",
+          "items": {
+            "type": "array",
+            "minItems": 5,
+            "maxItems": 16,
+            "items": { "type": "number", "minimum": -15.0, "maximum": 60.0 }
+          }
+        },
+        "vbatAxisV": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 8,
+          "items": { "type": "number", "minimum": 4.0, "maximum": 32.0 }
+        },
+        "dwellTableS": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 8,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 0.015 }
+        },
+        "injDeadTableS": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 8,
+          "items": { "type": "number", "minimum": 0.0, "maximum": 0.010 }
+        },
+        "idleRpmWarm": { "type": "number", "minimum": 400.0, "maximum": 3000.0 },
+        "idleRpmCold": { "type": "number", "minimum": 500.0, "maximum": 3500.0 },
+        "rpmRevLimit": { "type": "number", "minimum": 1500.0, "maximum": 18000.0 },
+        "rpmRevHyst": { "type": "number", "minimum": 50.0, "maximum": 1000.0 },
+        "pBoostTargetMaxPa": { "type": "number", "minimum": 1.0e5, "maximum": 5.0e5 },
+        "pRailTargetMinPa": { "type": "number", "minimum": 1.0e5, "maximum": 1.0e8 },
+        "pRailTargetMaxPa": { "type": "number", "minimum": 1.0e5, "maximum": 3.0e8 },
+        "limpLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rpmLimit", "etcMax", "boostMaxPa", "railMaxPa"],
+          "properties": {
+            "rpmLimit": { "type": "number", "minimum": 1000.0, "maximum": 5000.0 },
+            "etcMax": { "type": "number", "minimum": 0.05, "maximum": 0.60 },
+            "boostMaxPa": { "type": "number", "minimum": 1.0e5, "maximum": 2.5e5 },
+            "railMaxPa": { "type": "number", "minimum": 1.0e5, "maximum": 1.5e8 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": -10.0, "maximum": 10.0 }
+    },
+    "vec3Positive": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "exclusiveMinimum": 0.0, "maximum": 1.0e9 }
+    },
+    "vec3NonNeg": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number", "minimum": 0.0, "maximum": 1.0e7 }
+    },
+    "camLobe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseCircleRadiusM", "lobeLiftM", "openCrankDeg", "durCrankDeg", "rockerRatio"],
+      "properties": {
+        "baseCircleRadiusM": { "type": "number", "minimum": 0.008, "maximum": 0.050 },
+        "lobeLiftM": { "type": "number", "minimum": 0.002, "maximum": 0.025 },
+        "openCrankDeg": { "type": "number", "minimum": 0.0, "exclusiveMaximum": 720.0 },
+        "durCrankDeg": { "type": "number", "minimum": 80.0, "maximum": 360.0 },
+        "vvtPhaseDeg": { "type": "number", "minimum": -60.0, "maximum": 60.0 },
+        "rockerRatio": { "type": "number", "minimum": 0.5, "maximum": 2.5 }
+      }
+    },
+    "runner1D": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lengthM", "diamM", "nCells", "wallTempK", "enableFriction", "enableWallHt"],
+      "properties": {
+        "lengthM": { "type": "number", "minimum": 0.05, "maximum": 3.0 },
+        "diamM": { "type": "number", "minimum": 0.012, "maximum": 0.20 },
+        "nCells": { "type": "integer", "minimum": 4, "maximum": 4096 },
+        "roughnessM": { "type": "number", "minimum": 0.0, "maximum": 0.002 },
+        "wallTempK": { "type": "number", "minimum": 220.0, "maximum": 1400.0 },
+        "enableFriction": { "type": "boolean" },
+        "enableWallHt": { "type": "boolean" }
+      }
+    }
+  }
+}
