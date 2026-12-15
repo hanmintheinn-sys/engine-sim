@@ -1,6 +1,6 @@
 # Decision Request DR-005: Layer 4 ECU-to-Physics Signal Purity & HIL Boundary Completion
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 4 (Virtual Electronic System), Layer 7 (HIL Readiness)
 - **Milestones Impacted**: M3, M10
@@ -45,3 +45,7 @@ Target Architecture v1.1 Layer 4 requires the Virtual ECU to interact with the V
 
 ## 4. Recommended Option
 **Option A** — Enforce pure electrical/ADC signals across the entire Plant <-> Harness <-> Virtual ECU boundary in staged M3/M10 milestones, starting immediately in M3 with removing the knock-force bypass and adding `HPIN_RAIL_P`/`HPIN_OIL_P`/`HPIN_BOOST_P`/`HPIN_DPF_DP`/`HPIN_APP1/2` channels.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: Pure electrical/ADC harness boundary staged across M3/M10 without regressing `CL5C-1` idle+A/C or `test_ws_a` 17-DTC gates.

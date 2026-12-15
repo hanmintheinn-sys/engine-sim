@@ -1,6 +1,6 @@
 # Decision Request DR-001: Canonical Runtime Orchestrator Path (`SimState` vs. `SimClosedLoop`)
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 1 (Simulation Infrastructure), Layer 3 (Universal Physics Core), Layer 5 (Physics State Interface)
 - **Milestones Impacted**: M1, M2, M3, M8
@@ -40,3 +40,7 @@ The repository currently contains **two parallel, partially incompatible simulat
 
 ## 4. Recommended Option
 **Option A** — Designate `SimClosedLoop` as the single canonical Twin orchestrator in M1–M3, preserve `SimState` frozen as a legacy verification harness only if needed for `test_p/t/k/e_series` until `core_thermo` + 6-mode `EcuFuelMode` parity is proven inside `SimClosedLoop`, and unify all runtime bridge contracts around one state path.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: `SimClosedLoop` is the canonical Twin orchestrator; `SimState` remains frozen as a legacy verification harness until NASA-7 + 6-mode `EcuFuelMode` parity is proven in `SimClosedLoop`.

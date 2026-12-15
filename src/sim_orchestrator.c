@@ -1606,7 +1606,7 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
 
     tau_ripple = cl->crank.tau_gas_total * 0.25;
     tau_belt   = cur->cool_tau_drag_Nm + cur->tau_alt_drag_Nm + cur->pcv_out.tau_ac_crank_Nm;
-    core_pulley_step(&cl->pulley, tau_ripple, tau_belt, cl->crank.F1_y + cl->crank.F2_y, dt_fast);
+    core_pulley_step(&cl->pulley, tau_ripple, tau_belt, 0.0, dt_fast);
 
     core_kin_eval_state(&cl->crank_cfg, &cl->vt_params, cur->p_cyl_pa,
                         cur->env_out.p_amb_pa, cl->crank.alpha, &cl->crank, cl->pose);
@@ -2588,7 +2588,7 @@ static void cl_step_slow(SimClosedLoop *cl, double dt_slow)
                                   : cur->cool_flow_frac;
         in_bh.T_oil_K           = cur->oil_T_K;
         in_bh.T_amb_K           = cur->env_out.T_amb_K;
-        in_bh.F_shaking_N       = cur->crank_F1_shaking_N;
+        in_bh.F_shaking_N       = 0.0; /* core_balance_mount is sole 6-DOF mount authority */
         in_bh.F_comb_impact_N   = cl->acc_10ms_knock_impact_peak_N;
 
         cl->acc_10ms_comb_head_J         = 0.0;
@@ -2710,6 +2710,7 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     core_flywheel_init_default(&cl->flywheel);
     core_starter_init_default(&cl->starter_cfg);
     core_pulley_init_default(&cl->pulley);
+    cl->pulley.cfg.mount_external = 1;
     core_td_init_default(&cl->timing_drive, TD_BELT);
 
     core_tw_init_preset(&cl->tw_ckp, TW_PRESET_60_2, TW_SENSOR_VR);
@@ -2781,6 +2782,7 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     core_bearing_default(&cl->rod_brg_geom,  0.048, 0.022, 2.5e-5);
     core_cooling_init(&cl->cooling, WP_DRV_BELT, T0);
     core_bh_init(&cl->block_head, MAT_CAST_IRON, MAT_ALUMINUM_356, T0);
+    cl->block_head.cfg.mount_external = 1;
     core_bm_init(&cl->bal_mount_cfg, &cl->bal_mount, &cl->crank_cfg, cl->block_head.cfg.m_total_kg);
     core_smoke_init(&cl->smoke,
                     is_diesel ? SMOKE_ENG_DIESEL : SMOKE_ENG_GASOLINE,

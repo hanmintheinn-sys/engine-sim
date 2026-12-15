@@ -480,9 +480,6 @@ const view3d = {
     prevPinchDist: null,
     ctx2d: null,
     // Dynamic motion & flame tracking (zero per-frame heap alloc)
-    rollAngle: 0,
-    rollVel: 0,
-    torqueSmoothed: 0,
     turboAngle: 0,
     acClutchAngle: 0,
     acClutchZBase: 0,
@@ -1914,19 +1911,20 @@ function render2DFallback() {
 function update3DSceneFromPose(dt = 0.016) {
     const pose = state.poseView;
     const wasm = state.wasm;
-    if (!pose || !wasm) return;
+    if (!pose || pose.length < POSE_STRIDE || !wasm) return;
 
     if (!view3d.useWebGL) {
         render2DFallback();
         return;
     }
 
+    glbState.mapper.updateFromBridge(wasm, pose, dt);
+
     const p5c = isPhase5C();
     const isDiesel = isDieselActive();
     const thetaCrank = pose[0];
     const rpm = wasm._wasm_get_rpm();
     const turboRpm = wasm._wasm_get_turbo_rpm();
-    const flags = wasm._wasm_get_flags() >>> 0;
 
     if (view3d.crankGroup) {
         view3d.crankGroup.rotation.z = -thetaCrank;
@@ -1975,8 +1973,6 @@ function update3DSceneFromPose(dt = 0.016) {
     if (view3d.turboCompWheel) view3d.turboCompWheel.rotation.z = view3d.turboAngle;
 
     // Update each cylinder's piston, rod, valves, spark, injector spray, and gas glow
-    let maxCylPeak = 0.0;
-    let minCylPeak = 1e9;
     for (let k = 0; k < view3d.cylObjects.length; k++) {
         const co = view3d.cylObjects[k];
         const base = k * POSE_STRIDE;
@@ -1995,16 +1991,11 @@ function update3DSceneFromPose(dt = 0.016) {
         co.valveInMesh.position.y = -liftIn;
         co.valveExMesh.position.y = -liftEx;
         updateCombustionVisual(co, k, thetaCrank, yPiston, liftIn, liftEx, pBar, tCylK, sparkNow, injNow, isDiesel, dt);
-
-        if (view3d.cylPeakSmooth[k] > maxCylPeak) maxCylPeak = view3d.cylPeakSmooth[k];
-        if (view3d.cylPeakSmooth[k] < minCylPeak) minCylPeak = view3d.cylPeakSmooth[k];
     }
 
     // Thermal Blackbody Glow & Telemetry for Exhaust + Smoke
     const exhTempK = p5c ? wasm._wasm_cl_get_exh_temp_k() : (330.0 + Math.min(760.0, rpm * 0.11 + turboRpm * 0.002));
     const exhMdot = p5c ? wasm._wasm_cl_get_exh_mdot_kgs() : (0.004 + rpm * 0.000018);
-    const crankTorqueNm = p5c ? wasm._wasm_cl_get_crank_torque_nm() : ((wasm._wasm_get_tps() * 140.0) * (rpm > 100 ? 1 : 0));
-    const knockFlag = p5c ? (wasm._wasm_cl_get_knock_flag() > 0) : ((flags & (1 << 12)) !== 0);
     const opacityPct = p5c ? wasm._wasm_get_opacity_pct() : 0.0;
     const blackFrac = p5c ? wasm._wasm_cl_get_extra_telem(2) : 0.0;
     const blueFrac = p5c ? wasm._wasm_cl_get_extra_telem(3) : 0.0;
@@ -2023,29 +2014,18 @@ function update3DSceneFromPose(dt = 0.016) {
     }
     updateExhaustThermalGlow(view3d.manifoldSkinTempK);
 
-    // Physically-coupled torque roll around crank axis + knock / misfire jitter
-    view3d.torqueSmoothed = 0.85 * view3d.torqueSmoothed + 0.15 * crankTorqueNm;
-    const targetRoll = -Math.max(-0.055, Math.min(0.055, view3d.torqueSmoothed * 0.00024));
-    const misfireImbalance = (rpm > 350 && state.ecuEnabled && view3d.cylObjects.length > 1 && maxCylPeak > 18.0 && minCylPeak < 0.56 * maxCylPeak)
-        ? Math.min(1.0, (maxCylPeak - minCylPeak) / maxCylPeak)
-        : 0.0;
-
-    const springDt = Math.min(0.033, dt);
-    const rollAcc = (targetRoll - view3d.rollAngle) * 140.0 - view3d.rollVel * 18.0;
-    view3d.rollVel += rollAcc * springDt;
-    view3d.rollAngle += view3d.rollVel * springDt;
-
-    const tNow = performance.now() * 0.001;
-    const fireRipple = (rpm > 50) ? Math.sin(thetaCrank * 0.5 * Math.max(1, state.nCyl)) * 0.0022 : 0.0;
-    const misfireShake = misfireImbalance * Math.sin(thetaCrank * 0.5) * 0.014;
-    const knockRoll = knockFlag ? (Math.sin(tNow * 190.0) * 0.015) : 0.0;
-    const knockY = knockFlag ? (Math.cos(tNow * 240.0) * 0.0024) : 0.0;
-    const baseVibX = (rpm > 50 ? Math.sin(thetaCrank * 2.0) * 0.00035 : 0) + misfireImbalance * Math.cos(thetaCrank * 0.5) * 0.0025;
-    const baseVibY = (rpm > 50 ? Math.cos(thetaCrank * 2.0) * 0.00035 : 0) + knockY;
-
+    // Authoritative C99 6-DOF Rigid-Body Mount Pose via PhysicsPoseMapper (read-only)
     if (view3d.engineRoot) {
-        view3d.engineRoot.rotation.z = view3d.rollAngle + fireRipple + misfireShake + knockRoll;
-        view3d.engineRoot.position.set(baseVibX, baseVibY, -view3d.shaftMid);
+        view3d.engineRoot.position.set(
+            glbState.mapper.mountX,
+            glbState.mapper.mountY,
+            glbState.mapper.mountZ - (view3d.shaftMid || 0)
+        );
+        view3d.engineRoot.rotation.set(
+            glbState.mapper.mountPitchX,
+            glbState.mapper.mountYawY,
+            glbState.mapper.mountRollZ
+        );
         view3d.engineRoot.updateMatrixWorld();
     }
 
@@ -2509,6 +2489,7 @@ function readGeometryFromWasm() {
     view3d.cylPrev720.fill(0);
     view3d.manifoldSkinTempK = 298.15;
 
+    glbState.mapper.configureFromBridge(wasm);
     rebuildCylinderCards();
 }
 
@@ -3526,7 +3507,6 @@ function loadGlbArrayBuffer(buf, label) {
         if (glbState.mode === 'procedural') {
             glbState.mode = 'hybrid';
             const selMode = document.getElementById('sel-glb-mode');
-    const selWave = document.getElementById('sel-glb-wave');
             if (selMode) selMode.value = 'hybrid';
         }
         const btnClr = document.getElementById('btn-glb-clear');
@@ -3539,24 +3519,18 @@ function loadGlbArrayBuffer(buf, label) {
     }
 }
 
-function updateGlbRigFromPose(dt) {
+function updateGlbRigFromPose(_dt) {
     if (!glbState.rig || !state.wasm || !state.poseView) return;
     if (glbState.mode === 'procedural') {
         glbState.rig.engineRoot.visible = false;
         return;
     }
-    glbState.mapper.updateFromBridge(state.wasm, state.poseView, dt);
     glbState.rig.applyPose(glbState.mapper);
 
     const root = glbState.rig.engineRoot;
     root.visible = true;
-    if (glbState.mapper.hasC99Bm) {
-        // C99 6-DOF Rigid-Body Mount Pose (with visual axial centering -view3d.shaftMid)
-        root.position.z = glbState.mapper.mountZ - (view3d.shaftMid || 0);
-    } else if (view3d.engineRoot) {
-        root.rotation.z = view3d.engineRoot.rotation.z;
-        root.position.copy(view3d.engineRoot.position);
-    }
+    // Unified read-only PhysicsPoseMapper 6-DOF mount pose (with visual axial centering -view3d.shaftMid)
+    root.position.z = glbState.mapper.mountZ - (view3d.shaftMid || 0);
     root.updateMatrixWorld();
 
     const now = performance.now();
@@ -3582,6 +3556,7 @@ function initGlbRigUI() {
     const btnClear = document.getElementById('btn-glb-clear');
     const selCoord = document.getElementById('sel-glb-coord');
     const selMode = document.getElementById('sel-glb-mode');
+    const selWave = document.getElementById('sel-glb-wave');
     const panelEl = document.getElementById('glb-mapper-panel');
 
     glbState.mapperUI = createGlbNodeMapperUI(panelEl, {

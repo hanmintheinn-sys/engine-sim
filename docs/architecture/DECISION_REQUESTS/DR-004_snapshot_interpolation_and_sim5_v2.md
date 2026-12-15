@@ -1,6 +1,6 @@
 # Decision Request DR-004: Timestamped Snapshot Interpolation (`0..4*pi`), Event Stream & `SIM5` v2 / Deterministic Replay
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 1 (Deterministic Replay), Layer 5 (Physics State Interface), Layer 7 (Presentation)
 - **Milestones Impacted**: M3, M8
@@ -35,3 +35,7 @@
 
 ## 4. Recommended Option
 **Option A** — Versioned `SIM5` v2 (`tick_u64`, `sim_time_s`, `dt_s`, `(prev, curr)` pose pair, `SimEvent` stream) + wrap-safe `[0, 4*pi)` Layer 5 interpolator + deterministic input-command replay recorder.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: Backward-compatible `SIM5` v2 (`tick_u64`, `(prev, curr)` pose, `SimEvent`, single packet byte-budget check) + client `[0, 4*pi)` wrap-safe interpolation + deterministic command-log replay.

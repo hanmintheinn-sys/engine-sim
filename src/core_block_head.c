@@ -143,12 +143,18 @@ void core_bh_step(BlockHeadState *st, const BlockHeadSocketIn *in, double dt_s) 
         leak_a = c->gasket_leak_max_m2 * sev;
     }
 
-    /* 3. Engine Mount Rigid-Body Vibration */
-    double k_m = c->fault_mount_torn ? (0.20 * c->k_mount_Nm)  : c->k_mount_Nm;
-    double c_m = c->fault_mount_torn ? (0.25 * c->c_mount_Nsm) : c->c_mount_Nsm;
-    double a_m = (in->F_shaking_N - k_m * st->y_mount_m - c_m * st->v_mount_ms) / c->m_total_kg;
-    st->v_mount_ms += a_m * dt_s;
-    st->y_mount_m  += st->v_mount_ms * dt_s;
+    /* 3. Engine Mount Rigid-Body Vibration (disabled when core_balance_mount is authoritative) */
+    double a_m = 0.0;
+    if (!c->mount_external) {
+        double k_m = c->fault_mount_torn ? (0.20 * c->k_mount_Nm)  : c->k_mount_Nm;
+        double c_m = c->fault_mount_torn ? (0.25 * c->c_mount_Nsm) : c->c_mount_Nsm;
+        a_m = (in->F_shaking_N - k_m * st->y_mount_m - c_m * st->v_mount_ms) / c->m_total_kg;
+        st->v_mount_ms += a_m * dt_s;
+        st->y_mount_m  += st->v_mount_ms * dt_s;
+    } else {
+        st->v_mount_ms = 0.0;
+        st->y_mount_m  = 0.0;
+    }
 
     /* 4. Block High-Frequency Structural Knock Mode (CFL/Euler stability sub-stepped) */
     double omega_n = sqrt(c->k_struct_Nm / ((c->m_struct_eff_kg > 1.0e-3) ? c->m_struct_eff_kg : 1.0e-3));

@@ -1,6 +1,6 @@
 # Decision Request DR-002: Host-to-C99 Universal Engine Spec ABI & Capacity Alignment
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 2 (Universal Engine Configuration), Layer 3 (Physics Core), Layer 4 (Virtual ECU)
 - **Milestones Impacted**: M2
@@ -39,3 +39,7 @@ Target Architecture v1.1 Layer 2 mandates JSON-driven Universal Engine Profiles 
 
 ## 4. Recommended Option
 **Option A** — Single atomic `EngineProfilePOD` staging buffer lowered from `ENGINE_SPEC_SCHEMA.json` in Host JS/Python, paired with strict C99 `SIM_ERR_CONFIG` validation, `FAULT_MAX_CYL = 16`, and unified `16x16` (variable-count `n_rpm_bins`/`n_load_bins <= 16`) ECU tables.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: JSON spec parsing & strict range validation occur in Host JS/Python init-time ONLY (reject out-of-range, no silent clamping); C99 receives static `EngineProfilePOD` with `SIM_ERR_CONFIG` validation, `FAULT_MAX_CYL = 16`, and up to `16x16` ECU maps.

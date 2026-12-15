@@ -1,6 +1,6 @@
 # Decision Request DR-003: Coordinate Frame Authority (`ENGINE_Z_AXIAL` vs. `FACTORY_OPTION_A_X_AXIAL`) & Procedural Scene Alignment
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 6 (Geometry & Animation)
 - **Milestones Impacted**: M4, M5, M6, M7
@@ -35,3 +35,7 @@
 
 ## 4. Recommended Option
 **Option A** — Keep `ENGINE_Z_AXIAL_Y_UP_M` authoritative inside Physics Core + Three.js Twin scene, mandate `GEOMETRY_REGISTRY_SCHEMA.json` (with explicit `FACTORY_OPTION_A_X_AXIAL` basis preset) for M4–M6, and unify procedural + GLB rendering onto `PhysicsPoseMapper` in M7.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: `ENGINE_Z_AXIAL_Y_UP_M` is authoritative in Physics Core + Three.js scene; CAD/Option-A assets require validated `det = +1` SO(3) `basisMatrix3x3` via `GEOMETRY_REGISTRY_SCHEMA.json`.

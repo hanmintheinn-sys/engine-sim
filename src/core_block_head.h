@@ -32,7 +32,7 @@ typedef struct {
 
     /* Editable geometry & mass */
     int32_t n_cyl;               /* number of cylinders (e.g. 4)              */
-    int32_t _pad0;
+    int32_t mount_external;      /* 1 = external 6-DOF solver owns mounts     */
     double  bore_nom_m;          /* m, nominal cylinder bore at 293.15 K      */
     double  vol_block_metal_m3;  /* m^3, solid metal volume of engine block   */
     double  vol_head_metal_m3;   /* m^3, solid metal volume of cylinder head  */

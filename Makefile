@@ -77,9 +77,41 @@ TEST_WSA_OBJ := $(BUILD_DIR)/test_workstream_a.o
 TEST_BM_OBJ := $(BUILD_DIR)/test_balance_mount.o
 BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
 SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
-DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d)
+DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d) $(M1_UNIT_OBJS:.o=.d) $(ACTUATOR_OBJ:.o=.d)
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean
+M1_UNIT_NAMES := \
+	test_actuator_4c \
+	test_block_head \
+	test_combustion \
+	test_cooling \
+	test_ecu_control \
+	test_ecu_foundation \
+	test_elec_power \
+	test_elec_signal \
+	test_env_clock \
+	test_exhaust_turbo \
+	test_faults_4e \
+	test_flywheel_starter \
+	test_fuel_delivery \
+	test_harness \
+	test_ignition \
+	test_intake_air \
+	test_mech_5a \
+	test_oil_bearing_5b \
+	test_oil_circuit \
+	test_pcv_ac \
+	test_piston_ring \
+	test_pulley_damper \
+	test_smoke_emissions \
+	test_timing_drive \
+	test_trigger_wheel \
+	test_m1_coverage
+
+M1_UNIT_OBJS := $(patsubst %,$(BUILD_DIR)/%.o,$(M1_UNIT_NAMES))
+M1_UNIT_BINS := $(patsubst %,$(BUILD_DIR)/%,$(M1_UNIT_NAMES))
+ACTUATOR_OBJ := $(BUILD_DIR)/actuator/actuator_core.o
+
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all
 
 all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN)
 
@@ -268,8 +300,8 @@ test_wasm: wasm
 	node tests/test_wasm_determinism.mjs
 
 audit:
-	@echo "=== Zero-malloc audit in src/core_*, src/sim_orchestrator.*, src/wasm_bridge.c, src/sil_*, src/sensor/* ==="
-	@if grep -rnE '\b(malloc|calloc|realloc|free)[[:space:]]*\(' src/core_* src/sim_orchestrator.* src/wasm_bridge.c src/native_ws_server.c src/sil_* src/sensor/*; then \
+	@echo "=== Zero-malloc audit in src/core_*, src/sim_orchestrator.*, src/wasm_bridge.c, src/sil_*, src/sensor/*, src/actuator/* ==="
+	@if grep -rnE '\b(malloc|calloc|realloc|free)[[:space:]]*\(' src/core_* src/sim_orchestrator.* src/wasm_bridge.c src/native_ws_server.c src/sil_* src/sensor/* src/actuator/*; then \
 		echo "AUDIT FAIL: dynamic memory symbol found in core"; exit 1; \
 	fi
 	@echo "Zero-malloc audit PASS (0 occurrences)"
@@ -303,3 +335,37 @@ test_balance_mount: $(TEST_BM_BIN)
 	fi
 
 test_balance: test_balance_mount
+
+$(M1_UNIT_OBJS): $(BUILD_DIR)/%.o: tests/%.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(M1_UNIT_BINS): $(BUILD_DIR)/%: $(CORE_OBJS) $(ACTUATOR_OBJ) $(BUILD_DIR)/%.o
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+test_m1_units: $(M1_UNIT_BINS)
+	@passed=0; total=0; status=0; \
+	for bin in $(M1_UNIT_BINS); do \
+		total=$$((total + 1)); \
+		name=$$(basename $$bin); \
+		echo "=== Running $$name ==="; \
+		if [ -x "./$$bin" ]; then \
+			if "./$$bin"; then passed=$$((passed + 1)); else status=1; fi; \
+		else \
+			cp "$$bin" "/tmp/$$name" && chmod +x "/tmp/$$name"; \
+			if "/tmp/$$name"; then passed=$$((passed + 1)); else status=1; fi; \
+		fi; \
+	done; \
+	echo ""; \
+	echo "M1 Unit Suite Summary: $$passed/$$total PASS"; \
+	exit $$status
+
+test_audio: wasm
+	node tests/test_audio_3b.mjs
+
+test_m1_all: all server wasm
+	$(MAKE) audit
+	$(MAKE) test
+	$(MAKE) test_3a test_4a test_4b test_5c test_ws_a test_balance_mount
+	$(MAKE) test_m1_units
+	$(MAKE) test_wasm test_server test_ws_b test_geom test_wave test_audio
+	python3 verification/verify_phase3_5c.py

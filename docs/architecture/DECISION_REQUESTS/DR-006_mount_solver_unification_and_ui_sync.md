@@ -1,6 +1,6 @@
 # Decision Request DR-006: Authoritative Rigid-Body Mount Solver Unification & 3D Scene Binding
 
-- **Status**: `[PENDING LEAD ARCHITECT APPROVAL]`
+- **Status**: `[APPROVED — Option A (2026-12-15)]`
 - **Date**: 2026-12-15
 - **Scope**: Layer 3 (Mechanical / Mounts), Layer 6 (Geometry & Animation), Layer 7 (Presentation)
 - **Milestones Impacted**: M1, M6, M7, M9
@@ -29,3 +29,7 @@
 
 ## 4. Recommended Option
 **Option A** — Unify rigid-body mount dynamics solely in `core_balance_mount` and drive all Three.js views (procedural and GLB) read-only from `PhysicsPoseMapper`.
+
+## 5. Lead Architect Sign-Off & Guardrails
+- **Approved Option**: Option A (2026-12-15)
+- **Binding Guardrails**: Single authoritative `core_balance_mount` 6-DOF mount solver + unified read-only `PhysicsPoseMapper` UI binding (retire JS fake mount shake, fix `selWave` scope bug).

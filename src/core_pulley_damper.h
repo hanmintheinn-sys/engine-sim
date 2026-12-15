@@ -25,7 +25,7 @@ typedef struct {
     double  k_mount_Nm;           /* N/m, total vertical mount stiffness       */
     double  c_mount_Nsm;          /* N*s/m, total mount damping                */
     int32_t fault_mount_torn;     /* 1 = torn rubber mount (stiffness drops)   */
-    int32_t _pad0;
+    int32_t mount_external;       /* 1 = external 6-DOF solver owns mounts     */
 
     /* Derived properties (computed by core_pulley_validate) */
     double  mass_hub_kg;

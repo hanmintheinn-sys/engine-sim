@@ -92,12 +92,18 @@ void core_pulley_step(PulleyDamperState *st, double tau_firing_ripple_Nm,
     st->tau_elastomer_Nm = tau_el;
     st->P_elastomer_W    = c_el * dw * dw;
 
-    /* 2. Engine Block Mount Vertical Vibration */
-    double k_mnt = c->fault_mount_torn ? (0.20 * c->k_mount_Nm)  : c->k_mount_Nm;
-    double c_mnt = c->fault_mount_torn ? (0.25 * c->c_mount_Nsm) : c->c_mount_Nsm;
+    /* 2. Engine Block Mount Vertical Vibration (disabled when external 6-DOF solver owns mounts) */
+    if (!c->mount_external) {
+        double k_mnt = c->fault_mount_torn ? (0.20 * c->k_mount_Nm)  : c->k_mount_Nm;
+        double c_mnt = c->fault_mount_torn ? (0.25 * c->c_mount_Nsm) : c->c_mount_Nsm;
 
-    double a_y = (F_shaking_N - k_mnt * st->y_mount_m - c_mnt * st->v_mount_ms) / c->m_engine_kg;
-    st->v_mount_ms  += a_y * dt;
-    st->y_mount_m   += st->v_mount_ms * dt;
-    st->a_mount_ms2  = a_y;
+        double a_y = (F_shaking_N - k_mnt * st->y_mount_m - c_mnt * st->v_mount_ms) / c->m_engine_kg;
+        st->v_mount_ms  += a_y * dt;
+        st->y_mount_m   += st->v_mount_ms * dt;
+        st->a_mount_ms2  = a_y;
+    } else {
+        st->v_mount_ms  = 0.0;
+        st->y_mount_m   = 0.0;
+        st->a_mount_ms2 = 0.0;
+    }
 }

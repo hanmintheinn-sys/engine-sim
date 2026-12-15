@@ -3,5 +3,5 @@
   "E2": {"ve_err": 1.110223e-16, "aquino_cons_err": 1.838457e-15, "comp_afr_exc_pct": 0.0988, "uncomp_afr_exc_pct": 34.2120, "crdi_smoke_mg": 38.1034, "crdi_redline_mg": 0.0000, "crdi_dwell_s": 0.0, "pass": true},
   "E3": {"lag_1tau": 0.632120558829, "lag_err": 1.887379e-15, "oor_faults_ok": true, "knock_out": 0.0, "knock_in": 2.50, "prng_diff": 0.0, "pass": true},
   "E4": {"etc_os_up": 1.6263, "etc_os_dn": 1.6083, "etc_ss_err": 5.306764e-04, "idle_pre_rpm": 845.527, "idle_loaded_rpm": 850.925, "idle_err_rpm": 0.925, "boost_final_bar": 1.9992, "boost_os_pct": 4.3387, "boost_passive_bar": 2.5319, "pass": true},
-  "E5": {"safe_boot_ok": true, "max_diff_repeat": 0.0, "max_diff_30_60hz": 0.0, "sha256": "78b2c0eb26b1d8b3fc1a5fafc28096e6bd6af4f64ca3b5f6b516ce2d9983d7e4", "hashes_equal": true, "steps": 20000, "elapsed_s": 0.104756, "us_per_step_c99": 5.238, "rt_factor_c99": 47.73, "final_rpm": 4923.93, "pass": true}
+  "E5": {"safe_boot_ok": true, "max_diff_repeat": 0.0, "max_diff_30_60hz": 0.0, "sha256": "78b2c0eb26b1d8b3fc1a5fafc28096e6bd6af4f64ca3b5f6b516ce2d9983d7e4", "hashes_equal": true, "steps": 20000, "elapsed_s": 0.105306, "us_per_step_c99": 5.265, "rt_factor_c99": 47.48, "final_rpm": 4923.93, "pass": true}
 }
