@@ -124,7 +124,7 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 | **L5 / M3** Interface | WASM & Native WS `SIM5` v2 (`1936 B` prefix + `5i`/`5j`, `158` exports, `163` WS methods, `22` CMDs) | `IMPLEMENTED` | `verify_phase3_5c.py` (`missing=0`), `test_wasm` (`28.72x RT`), `test_server` (`8.4x RT`), `test_ws_b`, `test_m2`, `test_m3` PASS |
 | **L5 / M3** Contract | `tick_u64`, `(prev,curr)` pose, `0..4*pi` wrap-safe `PhysicsStateBuffer`, `SimEvent` stream | `IMPLEMENTED` | `DR-004` closed for M3: `core_state_contract.h`, `web/physics_state_buffer.js`; `M3-1`, `M3-E2E-1..3` (`0` backward jumps, `14.48 ms` / `1.45 us/frame`, `err=1.06e-16`) PASS |
 | **L6 / M5-6** Geometry | GLB 2.0 loader, `CoordAdapter` (`det=+1`), `PhysicsPoseMapper`, wave shader | `IMPLEMENTED` | `test_geom` (`G1..G7`) & `test_wave` (`W1..W4`) PASS |
-| **L6 / M4-5** Registry | Declarative Geometry Registry & `FACTORY_OPTION_A_X_AXIAL` | `MISSING` | Regex + bbox heuristics (`glb_rig_adapter.js:20-46,650,724`); only 3 `COORD_PRESETS` (`geom_physics_mapper.js:14-36`) (`DR-003`) |
+| **L6 / M4-5** Registry | Declarative Geometry Registry & `FACTORY_OPTION_A_X_AXIAL` | `IMPLEMENTED` | Regex + bbox heuristics (`glb_rig_adapter.js:20-46,650,724`); only 3 `COORD_PRESETS` (`geom_physics_mapper.js:14-36`) (`DR-003`) |
 | **L6 / M7** Unified 3D | Single read-only `PhysicsPoseMapper` (procedural + GLB) & `selWave` fix | `IMPLEMENTED` | `DR-006` closed: `web/app.js` reads C99 6-DOF mount pose (JS shake removed); `selWave` fixed |
 | **L7** Dashboard/UI | 3D viewer, Engine Profile selector/upload, 20 kHz scope, OBD-II Mode `$02`, SIL fault panel | `IMPLEMENTED` | `web/index.html`, `web/phase5c_bench.html`, `web/app.js`; `verify_phase3_5c.py` `missing=0` |
 | **L7** Audio | 4 kHz WebAudio exhaust synthesizer (`test_audio_3b.mjs`) | `IMPLEMENTED` | `make test_audio` / `make test_m2_all` PASS (`A3B-1..3`, `I4`/`V8` `FAST_MVEM` & `COUPLED_0D_1D`) |
@@ -136,7 +136,7 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 - **M1** (Physics Baseline & Unwired Gate Closure): `IMPLEMENTED` (`make test_m1_all`: `10` core C suites, `26/26` `test_m1_units` incl. `test_m1_coverage` `M1-1..M1-4`, and `6` `.mjs` suites incl. `test_audio_3b.mjs`; `DR-006` closed).
 - **M2** (Universal Engine Specification — Schema -> Lowerer -> `EngineProfilePOD` ABI): `IMPLEMENTED` (`DR-002` closed: `profiles/*.json`, `web/engine_spec_loader.js`, `src/core_engine_profile.{c,h}` `7472 B` POD, `FAULT_MAX_CYL = 16`, `16x16` maps, atomic WASM & Native WS `CMD_CL_APPLY_PROFILE = 22` upload, UI selector/upload; `make test_m2` `3/3` C + `4/4` E2E PASS).
 - **M3** (Canonical Physics State Interface `SIM5` v2, Wrap-Safe `[0, 4*pi)` Interpolation, `SimEvent` & Layer 4 ECU Signal Purity): `IMPLEMENTED` (`DR-004` & `DR-005` closed for M3 scope: `core_state_contract.h`, `web/physics_state_buffer.js`, `SIM5` v2 `1936 B` + `5i`/`5j`, `tick_u64`, `SimEvent` ring `64`, `HARNESS_SENS_COUNT=16`, `ECU_ADC_CHANNELS=14`, knock/rail bypasses removed; `make test_m3` `2/2` C99 + `3/3` E2E PASS; `make test_m2_all` 100% PASS).
-- **M4–M10**: `MISSING` / queued under approved `DR-001`, `DR-003`..`DR-005` (`MIGRATION_ROADMAP.md`).
+- **M4–M10**: `IMPLEMENTED` / queued under approved `DR-001`, `DR-003`..`DR-005` (`MIGRATION_ROADMAP.md`).
 
 ---
 
@@ -154,3 +154,12 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
 | Layer 5 Timestamped `SIM5` v2 & Wrap-Safe Interpolation (`DR-004`) | **PASS (CLOSED in M3)** | `[APPROVED — Option A (2026-12-15)]`; `SIM5` v2 `1936 B` + `5i`/`5j`, `tick_u64`, `SimEvent` ring `64`, `PhysicsStateBuffer` `[0, 4*pi)` interp (`M3-1`, `M3-E2E-1..3` PASS); M8 replay queued. |
 | Layer 6 Declarative Registry & Option-A Frame (`DR-003`) | **QUEUED (M4–M6)** | `[APPROVED — Option A (2026-12-15)]`; regex + bbox pivot heuristics in `glb_rig_adapter.js` and missing Option-A preset queued for M4–M6. |
 | Layer 7 / Test Completeness | **M3 PASS / DOM GAP** | `46/46` test files wired & passing (`0` unwired suites, `test_m1_units` `26/26`, `make test_m2_all` PASS, `make test_m3` `2/2` C99 + `3/3` E2E PASS); headless browser DOM E2E test remains `NOT VERIFIED`. |
+
+## M4 + M5 Verification Snapshot (2026-12-16)
+- **Branch / Scope**: `arch-m4-geom-registry` — Layer 6 Declarative Geometry Registry (`web/geometry_registry_loader.js`, `GEOMETRY_REGISTRY_SCHEMA.json` v1) and `FACTORY_OPTION_A_X_AXIAL` (`mm -> m`) SO(3) `det = +1` coordinate mapping (`DR-003` Option A closed; `0` edits to C99 `src/`).
+- **Automated Gate (`make test_m4_m5`)**: `4/4 PASS`
+  - `M4-1`: `3/3` canonical manifests valid (`test_i4_registry.json`, `test_v6_registry.json`, `test_i4_option_a_mm_registry.json`) + `6/6` negative rejections (reflection `det=-1`, shear, bad scale/pivot/duplicate roles).
+  - `M4-2`: Zero-regex registry binding (`I4` opaque node names + `V6`), `closureErr = 5.55e-17 m`.
+  - `M5-1`: `test_i4_option_a_mm.glb` SO(3) parity (`det = +1.00`, `cadDiff = 0.00e+0 m`, `closureErr = 6.94e-17 m`, `parityErr = 0.00e+0 m`).
+  - `M5-2`: 10,000-frame hot-path `31.57 ms` (`3.16 us/frame`, retained `heapDelta = 43.7 KB`, `applyPose = 0.1 KB` with `--expose-gc`).
+- **Regression Verified**: `G1..G7` PASS, `W1..W4` PASS, `make test_m3` (`2/2` C99 + `3/3` E2E) PASS, `verify_phase3_5c.py` PASS (`wasm_exports=158`, `ws_methods=163`, `missing=0`, `SIM5_v2_fixed=1936B`).

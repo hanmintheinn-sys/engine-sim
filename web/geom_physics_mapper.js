@@ -33,6 +33,13 @@ export const COORD_PRESETS = Object.freeze({
         rotMat3: Object.freeze([0, 1, 0,  0, 0, 1,  1, 0, 0]),
         originOffsetM: Object.freeze([0, 0, 0]),
     }),
+    // HM Part Factory Option-A: +X Front/Crank, -X Rear/Flywheel, +Y Head/Up, -Z Intake, +Z Exhaust, mm -> m (det = +1)
+    FACTORY_OPTION_A_X_AXIAL: Object.freeze({
+        name: 'FACTORY_OPTION_A_X_AXIAL',
+        unitScale: 0.001,
+        rotMat3: Object.freeze([0, 0, 1,  0, 1, 0,  -1, 0, 0]),
+        originOffsetM: Object.freeze([0, 0, 0]),
+    }),
 });
 
 export class CoordAdapter {

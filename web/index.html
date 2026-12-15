@@ -965,10 +965,13 @@
           <div class="glb-bar" id="glb-bar">
             <input type="file" id="glb-file-input" accept=".glb" style="display:none" />
             <button type="button" id="btn-glb-upload">Load AutoCAD .glb</button>
-            <select id="sel-glb-demo" title="Built-in AutoCAD Z-up mm Test GLB">
+            <input type="file" id="glb-registry-input" accept=".json,application/json" style="display:none" />
+            <button type="button" id="btn-glb-registry" title="Load GEOMETRY_REGISTRY_SCHEMA.json">Load Registry .json</button>
+            <select id="sel-glb-demo" title="Built-in Test GLB Assembly">
               <option value="i4" selected>Test I4 (DOHC)</option>
               <option value="v6">Test V6 60° (DOHC)</option>
               <option value="v8">Test V8 90° (DOHC)</option>
+              <option value="i4_option_a">Test I4 Option-A (+X mm)</option>
             </select>
             <button type="button" id="btn-glb-demo">Load Test</button>
             <button type="button" id="btn-glb-mapper" disabled>Node Mapper</button>
@@ -976,6 +979,7 @@
             <select id="sel-glb-coord" title="CAD Coordinate System">
               <option value="AUTOCAD_ZUP_MM_CRANK_Y" selected>AutoCAD Z-up mm (Crank Y)</option>
               <option value="AUTOCAD_ZUP_MM_CRANK_X">AutoCAD Z-up mm (Crank X)</option>
+              <option value="FACTORY_OPTION_A_X_AXIAL">Factory Option-A (+X Axial mm)</option>
               <option value="ENGINE_NATIVE">Engine Native (Y-up m)</option>
             </select>
             <select id="sel-glb-mode" title="3D Render Layer">

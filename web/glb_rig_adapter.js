@@ -6,9 +6,43 @@
 //   - Zero per-frame heap allocations in applyPose()
 
 import { MAX_CYL, MAX_RUNNER_CELLS, WAVE_TEX_W, WAVE_TEX_H, CoordAdapter, COORD_PRESETS } from './geom_physics_mapper.js';
+import {
+    GEOMETRY_REGISTRY_SCHEMA_VERSION,
+    validateGeometryRegistry,
+    validateBasisMatrixSO3,
+    buildAssetToEngineMatrix4,
+} from './geometry_registry_loader.js';
 
 export const RIG_MANIFEST_SCHEMA = 'hmtech.rig_manifest.v1';
 export const STATIC_OVERRIDE = '__STATIC__';
+
+const REGISTRY_SINGLE_ROLE_MAP = Object.freeze({
+    CRANK_SHAFT: 'crank',
+    FLYWHEEL: 'flywheel',
+    PULLEY_CRANK: 'pulleyCrank',
+    CAM_IN_B1: 'camInB1',
+    CAM_EX_B1: 'camExB1',
+    CAM_IN_B2: 'camInB2',
+    CAM_EX_B2: 'camExB2',
+    AC_PULLEY: 'acPulley',
+    AC_CLUTCH: 'acClutch',
+    TURBO_ROTOR: 'turboRotor',
+    BALANCER_L: 'balL',
+    BALANCER_R: 'balR',
+    BLK_BLOCK: 'block',
+    BLK_HEAD: 'head',
+    BLK_HEAD_B2: 'headB2',
+});
+
+const REGISTRY_CYL_ROLE_MAP = Object.freeze({
+    PISTON: 'piston',
+    CONROD: 'conrod',
+    VALVE_IN: 'valveIn',
+    VALVE_EX: 'valveEx',
+    RUNNER_IN: 'runnerIn',
+    RUNNER_EX: 'runnerEx',
+    CHAMBER_FX: 'chamberFx',
+});
 
 export const VALVETRAIN_PRESETS = Object.freeze({
     DOHC_PENTROOF: Object.freeze({ type: 'DOHC', intakeTiltDeg: 20, exhaustTiltDeg: 20,  mirrorVBank: true }),
@@ -387,25 +421,80 @@ function patchRunnerWaveMaterial(THREE, baseMat, waveTex, rowIndex, isIntake) {
 export class GlbRigAdapter {
     constructor(THREE, options = {}) {
         this.THREE = THREE;
-        this.manifest = options.manifest ? normalizeManifest(options.manifest) : createDefaultManifest();
+        this.registry = null;
+        this.so3Check = null;
 
-        if (options.coord instanceof CoordAdapter) {
-            this.coord = options.coord;
-        } else if (options.coord) {
-            this.coord = new CoordAdapter(options.coord);
+        const rawReg = options.registry ||
+            (options.manifest && options.manifest.schemaVersion === GEOMETRY_REGISTRY_SCHEMA_VERSION
+                ? options.manifest
+                : null);
+
+        if (rawReg) {
+            const res = validateGeometryRegistry(rawReg);
+            if (!res.ok) {
+                throw new Error(`Invalid Geometry Registry: ${res.errors.join('; ')}`);
+            }
+            this.registry = res.normalized;
+            const cm = this.registry.coordinateMapping;
+            const am = this.registry.assetMetadata;
+            this.so3Check = validateBasisMatrixSO3(cm.basisMatrix3x3, 1e-6);
+            if (!this.so3Check.ok) {
+                throw new Error(`Invalid SO(3) basisMatrix3x3: ${this.so3Check.errors.join('; ')}`);
+            }
+
+            if (options.coord instanceof CoordAdapter) {
+                this.coord = options.coord;
+            } else if (options.coord) {
+                this.coord = new CoordAdapter(options.coord);
+            } else {
+                this.coord = new CoordAdapter({
+                    name: cm.sourceFrame,
+                    unitScale: am.unitScaleToMeters,
+                    rotMat3: cm.basisMatrix3x3,
+                    originOffsetM: cm.originOffsetM,
+                });
+            }
+            this.restPoseMode = options.restPoseMode || cm.restPoseMode || 'assembled_theta0';
+            this.valvetrain = { ...this.registry.valvetrainRig };
+            const rw = this.registry.shaderHooks.runnerWave1D;
+            this.runnerWave = {
+                mode: rw.mode,
+                intakeScaleKpa: rw.intakeScaleKpa,
+                exhaustScaleKpa: rw.exhaustScaleKpa,
+                flipIntake: rw.flipIntake,
+                flipExhaust: rw.flipExhaust,
+                centerlines: rw.centerlinesCad,
+            };
+            this.manifest = createDefaultManifest(
+                COORD_PRESETS[cm.sourceFrame] ? cm.sourceFrame : 'AUTOCAD_ZUP_MM_CRANK_Y',
+                'DOHC_PENTROOF'
+            );
+            this.manifest.restPoseMode = this.restPoseMode;
+            this.manifest.originOffsetM = cm.originOffsetM.slice();
+            this.manifest.valvetrain = { ...this.valvetrain };
+            this.manifest.runnerWave = { ...this.runnerWave };
         } else {
-            const presetKey = this.manifest.coordPreset || 'AUTOCAD_ZUP_MM_CRANK_Y';
-            const base = COORD_PRESETS[presetKey] || COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y;
-            this.coord = new CoordAdapter({
-                name: base.name,
-                unitScale: base.unitScale,
-                rotMat3: base.rotMat3,
-                originOffsetM: this.manifest.originOffsetM || [0, 0, 0],
-            });
+            this.manifest = options.manifest ? normalizeManifest(options.manifest) : createDefaultManifest();
+
+            if (options.coord instanceof CoordAdapter) {
+                this.coord = options.coord;
+            } else if (options.coord) {
+                this.coord = new CoordAdapter(options.coord);
+            } else {
+                const presetKey = this.manifest.coordPreset || 'AUTOCAD_ZUP_MM_CRANK_Y';
+                const base = COORD_PRESETS[presetKey] || COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y;
+                this.coord = new CoordAdapter({
+                    name: base.name,
+                    unitScale: base.unitScale,
+                    rotMat3: base.rotMat3,
+                    originOffsetM: this.manifest.originOffsetM || [0, 0, 0],
+                });
+            }
+            this.so3Check = validateBasisMatrixSO3(Array.from(this.coord.R), 1e-6);
+            this.restPoseMode = options.restPoseMode || this.manifest.restPoseMode || 'assembled_theta0';
+            this.valvetrain = this.manifest.valvetrain;
+            this.runnerWave = this.manifest.runnerWave;
         }
-        this.restPoseMode = options.restPoseMode || this.manifest.restPoseMode || 'assembled_theta0';
-        this.valvetrain = this.manifest.valvetrain;
-        this.runnerWave = this.manifest.runnerWave;
         this.waveMode = (this.runnerWave && this.runnerWave.mode) || 'emissive';
         this.waveTexData = new Uint8Array(WAVE_TEX_W * WAVE_TEX_H * 4);
         this.waveTex = new THREE.DataTexture(this.waveTexData, WAVE_TEX_W, WAVE_TEX_H, THREE.RGBAFormat);
@@ -470,11 +559,15 @@ export class GlbRigAdapter {
             singles: {},
             cylinders: {},
             conflicts: [],
+            missingComponents: [],
             unmatchedStaticCount: 0,
             nCyl: 0,
             coordPreset: this.coord.name,
+            coordDet: this.so3Check ? this.so3Check.det : this.coord.determinant(),
+            bindingMode: this.registry ? 'registry' : 'legacy_regex',
             restPoseMode: this.restPoseMode,
             valvetrain: { ...this.valvetrain },
+            jointsCount: this.registry ? this.registry.joints.length : 0,
         };
 
         this._mCad2Eng = new THREE.Matrix4();
@@ -489,12 +582,21 @@ export class GlbRigAdapter {
         const nCyl = mapper.nCyl;
         this.boundSummary.nCyl = nCyl;
         this.boundSummary.conflicts = [];
+        this.boundSummary.missingComponents = [];
         this.boundSummary.valvetrain = { ...this.valvetrain };
+        this.boundSummary.coordPreset = this.coord.name;
+        this.boundSummary.coordDet = this.coord.determinant();
+        this.boundSummary.bindingMode = this.registry ? 'registry' : 'legacy_regex';
+        this.boundSummary.jointsCount = this.registry ? this.registry.joints.length : 0;
         this.nodeRegistry = [];
         this._nodesByRawName.clear();
         this.highlightNode(null);
 
-        this.coord.toMatrix4Elements(this._m16);
+        if (this.registry) {
+            buildAssetToEngineMatrix4(this.registry, this._m16);
+        } else {
+            this.coord.toMatrix4Elements(this._m16);
+        }
         this._mCad2Eng.fromArray(this._m16);
         glbSceneRoot.updateMatrixWorld(true);
 
@@ -525,6 +627,7 @@ export class GlbRigAdapter {
 
         const nodeMapOverride = (this.manifest && this.manifest.nodeMap) || {};
         const singlesFound = new Map();
+        const singleMetaByKey = new Map();
         const cylFound = {
             piston: new Map(),
             conrod: new Map(),
@@ -534,78 +637,148 @@ export class GlbRigAdapter {
             runnerEx: new Map(),
             chamberFx: new Map(),
         };
+        const nodesByCompId = new Map();
 
         const allNodes = [];
+        const nodesByExactName = new Map();
         glbSceneRoot.traverse((obj) => {
-            if (obj !== glbSceneRoot && obj.name) allNodes.push(obj);
+            if (obj !== glbSceneRoot && obj.name) {
+                allNodes.push(obj);
+                if (!nodesByExactName.has(obj.name)) nodesByExactName.set(obj.name, obj);
+                if (!this._nodesByRawName.has(obj.name)) this._nodesByRawName.set(obj.name, obj);
+            }
         });
 
-        for (let i = 0; i < allNodes.length; i++) {
-            const obj = allNodes[i];
-            const rawName = obj.name;
-            if (!this._nodesByRawName.has(rawName)) this._nodesByRawName.set(rawName, obj);
+        if (this.registry) {
+            const boundNodeSet = new Set();
+            for (let i = 0; i < this.registry.components.length; i++) {
+                const comp = this.registry.components[i];
+                const obj = nodesByExactName.get(comp.glbNodeName) || null;
+                if (!obj) {
+                    this.boundSummary.missingComponents.push(`${comp.componentId}:${comp.glbNodeName}`);
+                    continue;
+                }
+                nodesByCompId.set(comp.componentId, obj);
+                boundNodeSet.add(obj);
 
-            const override = Object.prototype.hasOwnProperty.call(nodeMapOverride, rawName)
-                ? nodeMapOverride[rawName]
-                : '';
+                const entry = {
+                    rawName: comp.glbNodeName,
+                    override: '',
+                    canonicalTarget: comp.componentId,
+                    roleKey: comp.role,
+                    cylIndex: Number.isInteger(comp.cylIndex) ? comp.cylIndex : -1,
+                    status: 'registry',
+                    isMesh: !!obj.isMesh,
+                    triCount: countTriangles(obj),
+                };
+                this.nodeRegistry.push(entry);
 
-            const entry = {
-                rawName,
-                override,
-                canonicalTarget: '',
-                roleKey: '',
-                cylIndex: -1,
-                status: 'static',
-                isMesh: !!obj.isMesh,
-                triCount: countTriangles(obj),
-            };
-            this.nodeRegistry.push(entry);
-
-            if (override === STATIC_OVERRIDE) {
-                entry.status = 'static';
-                continue;
-            }
-
-            const mappedName = override || rawName;
-            let matched = false;
-
-            for (let s = 0; s < SINGLE_ROLE_DEFS.length; s++) {
-                const def = SINGLE_ROLE_DEFS[s];
-                if (def.rx.test(mappedName)) {
-                    entry.roleKey = def.key;
-                    entry.canonicalTarget = def.canonical;
-                    if (!singlesFound.has(def.key)) {
-                        singlesFound.set(def.key, obj);
-                        entry.status = override ? 'manual' : 'auto';
+                const sKey = REGISTRY_SINGLE_ROLE_MAP[comp.role];
+                if (sKey) {
+                    if (!singlesFound.has(sKey)) {
+                        singlesFound.set(sKey, obj);
+                        singleMetaByKey.set(sKey, comp);
                     } else {
                         entry.status = 'conflict';
-                        this.boundSummary.conflicts.push(`${rawName} -> ${def.canonical}`);
+                        this.boundSummary.conflicts.push(`${comp.glbNodeName} -> ${comp.role}`);
                     }
-                    matched = true;
-                    break;
+                    continue;
+                }
+
+                const cKey = REGISTRY_CYL_ROLE_MAP[comp.role];
+                if (cKey && Number.isInteger(comp.cylIndex) && comp.cylIndex >= 0 && comp.cylIndex < nCyl) {
+                    if (!cylFound[cKey].has(comp.cylIndex)) {
+                        cylFound[cKey].set(comp.cylIndex, obj);
+                    } else {
+                        entry.status = 'conflict';
+                        this.boundSummary.conflicts.push(`${comp.glbNodeName} -> ${comp.role}[${comp.cylIndex}]`);
+                    }
+                } else {
+                    entry.status = 'static';
                 }
             }
-            if (matched) continue;
 
-            for (let c = 0; c < CYL_ROLE_DEFS.length; c++) {
-                const def = CYL_ROLE_DEFS[c];
-                const m = def.rx.exec(mappedName);
-                if (m) {
-                    const idx = (parseInt(m[m.length - 1], 10) | 0) - 1;
-                    if (idx >= 0 && idx < nCyl) {
-                        const canon = `${def.prefix}_${String(idx + 1).padStart(2, '0')}`;
+            for (let i = 0; i < allNodes.length; i++) {
+                const obj = allNodes[i];
+                if (boundNodeSet.has(obj)) continue;
+                this.nodeRegistry.push({
+                    rawName: obj.name,
+                    override: '',
+                    canonicalTarget: '',
+                    roleKey: '',
+                    cylIndex: -1,
+                    status: 'static',
+                    isMesh: !!obj.isMesh,
+                    triCount: countTriangles(obj),
+                });
+            }
+        } else {
+            for (let i = 0; i < allNodes.length; i++) {
+                const obj = allNodes[i];
+                const rawName = obj.name;
+
+                const override = Object.prototype.hasOwnProperty.call(nodeMapOverride, rawName)
+                    ? nodeMapOverride[rawName]
+                    : '';
+
+                const entry = {
+                    rawName,
+                    override,
+                    canonicalTarget: '',
+                    roleKey: '',
+                    cylIndex: -1,
+                    status: 'static',
+                    isMesh: !!obj.isMesh,
+                    triCount: countTriangles(obj),
+                };
+                this.nodeRegistry.push(entry);
+
+                if (override === STATIC_OVERRIDE) {
+                    entry.status = 'static';
+                    continue;
+                }
+
+                const mappedName = override || rawName;
+                let matched = false;
+
+                for (let s = 0; s < SINGLE_ROLE_DEFS.length; s++) {
+                    const def = SINGLE_ROLE_DEFS[s];
+                    if (def.rx.test(mappedName)) {
                         entry.roleKey = def.key;
-                        entry.cylIndex = idx;
-                        entry.canonicalTarget = canon;
-                        if (!cylFound[def.key].has(idx)) {
-                            cylFound[def.key].set(idx, obj);
+                        entry.canonicalTarget = def.canonical;
+                        if (!singlesFound.has(def.key)) {
+                            singlesFound.set(def.key, obj);
                             entry.status = override ? 'manual' : 'auto';
                         } else {
                             entry.status = 'conflict';
-                            this.boundSummary.conflicts.push(`${rawName} -> ${canon}`);
+                            this.boundSummary.conflicts.push(`${rawName} -> ${def.canonical}`);
                         }
+                        matched = true;
+                        break;
                     }
-                    break;
+                }
+                if (matched) continue;
+
+                for (let c = 0; c < CYL_ROLE_DEFS.length; c++) {
+                    const def = CYL_ROLE_DEFS[c];
+                    const m = def.rx.exec(mappedName);
+                    if (m) {
+                        const idx = (parseInt(m[m.length - 1], 10) | 0) - 1;
+                        if (idx >= 0 && idx < nCyl) {
+                            const canon = `${def.prefix}_${String(idx + 1).padStart(2, '0')}`;
+                            entry.roleKey = def.key;
+                            entry.cylIndex = idx;
+                            entry.canonicalTarget = canon;
+                            if (!cylFound[def.key].has(idx)) {
+                                cylFound[def.key].set(idx, obj);
+                                entry.status = override ? 'manual' : 'auto';
+                            } else {
+                                entry.status = 'conflict';
+                                this.boundSummary.conflicts.push(`${rawName} -> ${canon}`);
+                            }
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -625,7 +798,7 @@ export class GlbRigAdapter {
             this.engineRoot.updateMatrixWorld(true);
             const mCadW = savedCadWorld.get(cadNode);
             this._mTmp.multiplyMatrices(this._mCad2Eng, mCadW);
-            if (this.restPoseMode === 'assembled_theta0') {
+            if (this.restPoseMode === 'assembled_theta0' || this.restPoseMode === 'cad_zero') {
                 this._mInv.copy(pivotGroup.matrixWorld).invert();
                 this._mLocal.multiplyMatrices(this._mInv, this._mTmp);
             } else {
@@ -636,19 +809,34 @@ export class GlbRigAdapter {
             pivotGroup.add(cadNode);
         };
 
-        // 1. Bind global rotating assemblies (crank/flywheel at origin; cams/pulleys/turbo at own shaft centerline)
+        // 1. Bind global rotating assemblies (crank/flywheel at origin; cams/pulleys/turbo at registry pivot or shaft centerline)
         const rotKeys = ['crank', 'flywheel', 'pulleyCrank', 'camInB1', 'camExB1', 'camInB2', 'camExB2', 'acPulley', 'acClutch', 'turboRotor', 'balL', 'balR'];
         const centerTmp = new THREE.Vector3();
         for (let i = 0; i < rotKeys.length; i++) {
             const key = rotKeys[i];
             const node = singlesFound.get(key);
             if (!node) continue;
-            const def = SINGLE_ROLE_DEFS.find((d) => d.key === key);
             const piv = new THREE.Group();
             piv.name = `RIG_PIVOT_${key.toUpperCase()}`;
-            if (def && !def.originPivot && this.restPoseMode === 'assembled_theta0') {
-                computeEngineBBoxCenter(THREE, node, this._mCad2Eng, savedCadWorld.get(node), centerTmp);
-                piv.position.copy(centerTmp);
+
+            const compMeta = singleMetaByKey.get(key);
+            if (compMeta) {
+                if (compMeta.pivotMode === 'explicit_local' && compMeta.explicitPivotEngineM) {
+                    piv.position.set(
+                        compMeta.explicitPivotEngineM[0],
+                        compMeta.explicitPivotEngineM[1],
+                        compMeta.explicitPivotEngineM[2]
+                    );
+                } else if (compMeta.pivotMode === 'bbox_center') {
+                    computeEngineBBoxCenter(THREE, node, this._mCad2Eng, savedCadWorld.get(node), centerTmp);
+                    piv.position.copy(centerTmp);
+                }
+            } else {
+                const def = SINGLE_ROLE_DEFS.find((d) => d.key === key);
+                if (def && !def.originPivot && this.restPoseMode === 'assembled_theta0') {
+                    computeEngineBBoxCenter(THREE, node, this._mCad2Eng, savedCadWorld.get(node), centerTmp);
+                    piv.position.copy(centerTmp);
+                }
             }
             this.engineRoot.add(piv);
             attachToPivot(node, piv);
@@ -657,13 +845,27 @@ export class GlbRigAdapter {
             this.boundSummary.singles[key] = node.name;
         }
 
-        // 2. Bind block / head thermal material channels
+        // 2. Bind block / head thermal material channels (plus declarative thermalHooks if provided)
         for (const key of ['block', 'head', 'headB2']) {
             const node = singlesFound.get(key);
             if (node) {
                 const dst = (key === 'block') ? this.matChannels.block : this.matChannels.head;
                 collectMaterials(node, dst);
                 this.boundSummary.singles[key] = node.name;
+            }
+        }
+        if (this.registry && this.registry.shaderHooks) {
+            const thHooks = this.registry.shaderHooks.thermalHooks || [];
+            for (let i = 0; i < thHooks.length; i++) {
+                const hook = thHooks[i];
+                const node = nodesByCompId.get(hook.componentId);
+                if (!node) continue;
+                const dst = (hook.sourceTempChannel === 't_block_K') ? this.matChannels.block : this.matChannels.head;
+                const mats = [];
+                collectMaterials(node, mats);
+                for (let m = 0; m < mats.length; m++) {
+                    if (!dst.includes(mats[m])) dst.push(mats[m]);
+                }
             }
         }
 

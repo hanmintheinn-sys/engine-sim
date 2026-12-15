@@ -12,6 +12,7 @@ import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_m
 import { parseGLB, buildThreeSceneFromGLB } from './glb_loader.js';
 import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
 import { createGlbNodeMapperUI } from './glb_node_mapper_ui.js';
+import { validateGeometryRegistry } from './geometry_registry_loader.js';
 
 const glbState = {
     mapper: new PhysicsPoseMapper(),
@@ -20,6 +21,7 @@ const glbState = {
     lastParsed: null,
     label: '',
     manifest: createDefaultManifest('AUTOCAD_ZUP_MM_CRANK_Y', 'DOHC_PENTROOF'),
+    registry: null,
     mode: 'procedural',
     mapperUI: null,
     lastHudMs: 0,
@@ -3625,14 +3627,45 @@ boot().catch((err) => {
 /* === HMTECH_GLB_UI_BEGIN === */
 /* ---------- Geometry-Physics Mapping, AutoCAD GLB Rig & Node Mapper Layer ---------- */
 const GLB_DEMO_SPECS = Object.freeze({
-    i4: { url: './assets/test_i4_autocad_zup_mm.glb', label: 'test_i4_zup_mm', layoutId: 4 },
-    v6: { url: './assets/test_v6_autocad_zup_mm.glb', label: 'test_v6_zup_mm', layoutId: 8 },
-    v8: { url: './assets/test_v8_autocad_zup_mm.glb', label: 'test_v8_zup_mm', layoutId: 9 },
+    i4: {
+        url: './assets/test_i4_autocad_zup_mm.glb',
+        registryUrl: './assets/test_i4_registry.json',
+        label: 'test_i4_zup_mm',
+        layoutId: 4,
+    },
+    v6: {
+        url: './assets/test_v6_autocad_zup_mm.glb',
+        registryUrl: './assets/test_v6_registry.json',
+        label: 'test_v6_zup_mm',
+        layoutId: 8,
+    },
+    v8: {
+        url: './assets/test_v8_autocad_zup_mm.glb',
+        registryUrl: null,
+        label: 'test_v8_zup_mm',
+        layoutId: 9,
+    },
+    i4_option_a: {
+        url: './assets/test_i4_option_a_mm.glb',
+        registryUrl: './assets/test_i4_option_a_mm_registry.json',
+        label: 'test_i4_option_a_mm',
+        layoutId: 4,
+    },
 });
 
 function setGlbHudText(text) {
     const el = document.getElementById('hud-glb-status');
     if (el) el.textContent = text;
+}
+
+function formatGlbHud(rpt, prefixExtra = '') {
+    const c = rpt.cylinders || {};
+    const vt = rpt.valvetrain || {};
+    const det = Number.isFinite(rpt.coordDet) ? rpt.coordDet.toFixed(2) : '1.00';
+    const frame = rpt.coordPreset || 'UNKNOWN';
+    const modeTag = rpt.bindingMode === 'registry' ? 'REG' : 'AUTO';
+    const conf = (rpt.conflicts && rpt.conflicts.length > 0) ? ` · ⚠${rpt.conflicts.length}` : '';
+    return `GLB[${modeTag}]: ${glbState.label} · ${frame} (det=+${det}) · P${c.piston || 0}/R${c.conrod || 0}/V${c.valveIn || 0} · ${vt.type || 'DOHC'} ${vt.intakeTiltDeg}°/${vt.exhaustTiltDeg}°${prefixExtra}${conf}`;
 }
 
 function applyGlbVisibility() {
@@ -3668,39 +3701,41 @@ function syncGlbMapperAndRig() {
         return;
     }
 
-    const m = normalizeManifest(glbState.manifest);
-    glbState.manifest = m;
-    const basePreset = COORD_PRESETS[m.coordPreset] || COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y;
-    const coord = new CoordAdapter({
-        name: basePreset.name,
-        unitScale: basePreset.unitScale,
-        rotMat3: basePreset.rotMat3,
-        originOffsetM: m.originOffsetM,
-    });
-
     const built = buildThreeSceneFromGLB(glbState.lastParsed, THREE);
-    const rig = new GlbRigAdapter(THREE, {
-        coord,
-        restPoseMode: m.restPoseMode,
-        manifest: m,
-    });
+    let rig;
+    if (glbState.registry) {
+        rig = new GlbRigAdapter(THREE, { registry: glbState.registry });
+        glbState.manifest = rig.manifest;
+    } else {
+        const m = normalizeManifest(glbState.manifest);
+        glbState.manifest = m;
+        const basePreset = COORD_PRESETS[m.coordPreset] || COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y;
+        const coord = new CoordAdapter({
+            name: basePreset.name,
+            unitScale: basePreset.unitScale,
+            rotMat3: basePreset.rotMat3,
+            originOffsetM: m.originOffsetM,
+        });
+        rig = new GlbRigAdapter(THREE, {
+            coord,
+            restPoseMode: m.restPoseMode,
+            manifest: m,
+        });
+    }
+
     const rpt = rig.bindScene(built.root, glbState.mapper);
-    if (m.runnerWave) {
-        glbState.mapper.waveIntakeScalePa = (m.runnerWave.intakeScaleKpa || 25) * 1000.0;
-        glbState.mapper.waveExhaustScalePa = (m.runnerWave.exhaustScaleKpa || 140) * 1000.0;
-        rig.setWaveMode(m.runnerWave.mode || 'emissive');
+    const rw = rig.runnerWave;
+    if (rw) {
+        glbState.mapper.waveIntakeScalePa = (rw.intakeScaleKpa || 25) * 1000.0;
+        glbState.mapper.waveExhaustScalePa = (rw.exhaustScaleKpa || 140) * 1000.0;
+        rig.setWaveMode(rw.mode || 'emissive');
     }
     view3d.scene.add(rig.engineRoot);
     glbState.built = built;
     glbState.rig = rig;
     applyGlbVisibility();
 
-    const c = rpt.cylinders || {};
-    const vt = rpt.valvetrain || {};
-    const conf = (rpt.conflicts && rpt.conflicts.length > 0) ? ` · ⚠${rpt.conflicts.length}` : '';
-    setGlbHudText(
-        `GLB: ${glbState.label} · P${c.piston || 0}/R${c.conrod || 0}/V${c.valveIn || 0} · ${vt.type || 'DOHC'} ${vt.intakeTiltDeg}°/${vt.exhaustTiltDeg}°${conf}`
-    );
+    setGlbHudText(formatGlbHud(rpt));
     if (glbState.mapperUI) glbState.mapperUI.refresh();
 }
 
@@ -3742,19 +3777,16 @@ function updateGlbRigFromPose(_dt) {
     if (now - glbState.lastHudMs > 160) {
         glbState.lastHudMs = now;
         const rpt = glbState.rig.getBindingReport();
-        const c = rpt.cylinders || {};
-        const vt = rpt.valvetrain || {};
         const errUm = (glbState.mapper.maxClosureErrM * 1e6).toFixed(2);
-        const conf = (rpt.conflicts && rpt.conflicts.length > 0) ? ` · ⚠${rpt.conflicts.length}` : '';
-        setGlbHudText(
-            `GLB: ${glbState.label} · P${c.piston || 0}/R${c.conrod || 0}/V${c.valveIn || 0} · ${vt.intakeTiltDeg}°/${vt.exhaustTiltDeg}° · err ${errUm} um${conf}`
-        );
+        setGlbHudText(formatGlbHud(rpt, ` · err ${errUm} um`));
     }
 }
 
 function initGlbRigUI() {
     const fileInput = document.getElementById('glb-file-input');
     const btnUpload = document.getElementById('btn-glb-upload');
+    const regInput = document.getElementById('glb-registry-input');
+    const btnRegistry = document.getElementById('btn-glb-registry');
     const selDemo = document.getElementById('sel-glb-demo');
     const btnDemo = document.getElementById('btn-glb-demo');
     const btnMapper = document.getElementById('btn-glb-mapper');
@@ -3770,10 +3802,12 @@ function initGlbRigUI() {
         getNCyl: () => glbState.mapper.nCyl,
         getLabel: () => glbState.label,
         onManifestChanged: () => {
+            glbState.registry = null;
             if (selCoord) selCoord.value = glbState.manifest.coordPreset;
             if (glbState.lastParsed) syncGlbMapperAndRig();
         },
         onManifestLoaded: (normManifest, fileName) => {
+            glbState.registry = null;
             glbState.manifest = normManifest;
             if (selCoord) selCoord.value = normManifest.coordPreset;
             if (glbState.lastParsed) syncGlbMapperAndRig();
@@ -3793,6 +3827,38 @@ function initGlbRigUI() {
         });
     }
 
+    if (btnRegistry && regInput) {
+        btnRegistry.addEventListener('click', () => regInput.click());
+        regInput.addEventListener('change', async (ev) => {
+            const file = ev.target.files && ev.target.files[0];
+            if (!file) return;
+            try {
+                const rawText = await file.text();
+                const res = validateGeometryRegistry(rawText);
+                if (!res.ok) {
+                    setGlbHudText(`Registry Invalid (${file.name}): ${res.errors[0]}`);
+                    return;
+                }
+                glbState.registry = res.normalized;
+                const cm = res.normalized.coordinateMapping;
+                const detVal = res.so3 ? res.so3.det : undefined;
+                const detStr = Number.isFinite(detVal) ? detVal.toFixed(2) : '1.00';
+                if (selCoord && COORD_PRESETS[cm.sourceFrame]) {
+                    selCoord.value = cm.sourceFrame;
+                }
+                if (glbState.lastParsed) {
+                    syncGlbMapperAndRig();
+                } else {
+                    setGlbHudText(`Registry OK (${res.normalized.assetMetadata.assetId}): ${cm.sourceFrame} · det=+${detStr} — load .glb`);
+                }
+            } catch (err) {
+                setGlbHudText(`Registry Error: ${err && err.message ? err.message : String(err)}`);
+            } finally {
+                regInput.value = '';
+            }
+        });
+    }
+
     if (btnDemo) {
         btnDemo.addEventListener('click', async () => {
             const key = (selDemo && selDemo.value) || 'i4';
@@ -3805,6 +3871,18 @@ function initGlbRigUI() {
                     initEngine(spec.layoutId, state.fuelMode, false);
                 }
                 setGlbHudText(`GLB: Fetching ${spec.label}...`);
+                glbState.registry = null;
+                if (spec.registryUrl) {
+                    const regRes = await fetch(spec.registryUrl);
+                    if (regRes.ok) {
+                        const regCheck = validateGeometryRegistry(await regRes.text());
+                        if (regCheck.ok) {
+                            glbState.registry = regCheck.normalized;
+                            const sf = regCheck.normalized.coordinateMapping.sourceFrame;
+                            if (selCoord && COORD_PRESETS[sf]) selCoord.value = sf;
+                        }
+                    }
+                }
                 const res = await fetch(spec.url);
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const buf = await res.arrayBuffer();
@@ -3826,6 +3904,7 @@ function initGlbRigUI() {
     if (btnClear) {
         btnClear.addEventListener('click', () => {
             glbState.lastParsed = null;
+            glbState.registry = null;
             glbState.label = '';
             glbState.mode = 'procedural';
             if (selMode) selMode.value = 'procedural';
@@ -3843,6 +3922,7 @@ function initGlbRigUI() {
 
     if (selCoord) {
         selCoord.addEventListener('change', () => {
+            glbState.registry = null;
             glbState.manifest.coordPreset = selCoord.value;
             if (glbState.lastParsed) syncGlbMapperAndRig();
         });
