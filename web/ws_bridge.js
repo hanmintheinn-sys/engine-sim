@@ -13,6 +13,9 @@ const OFF_TRACE    = 4096;     // 1024 * 16 * 8 = 131072 B
 const OFF_SCOPE    = 135168;   // 2048 * 8 * 4 = 65536 B
 const OFF_AUDIO    = 200704;   // 4096 * 4 = 16384 B
 const OFF_POSE_F32 = 217088;   // 16 * 8 * 4 = 512 B (reserve 1024)
+const RUN_CELL_STRIDE = 32;
+const OFF_RUN_IN_CELLS = 218112; // 16 * 32 * 4 = 2048 B
+const OFF_RUN_EX_CELLS = 220160; // 16 * 32 * 4 = 2048 B
 const HEAP_BYTES   = 262144;   // 256 KB single static linear buffer
 
 export function createNativeWsModule(wsUrl, timeoutMs = 800) {
@@ -69,6 +72,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       HEAPF64.fill(0.0, OFF_POSE >>> 3, (OFF_TRACE >>> 3) + TRACE_CAP * TRACE_STRIDE);
       HEAPF32.fill(0.0, OFF_SCOPE >>> 2, (OFF_AUDIO >>> 2) + AUDIO_LEN);
       HEAPF32.fill(0.0, OFF_POSE_F32 >>> 2, (OFF_POSE_F32 >>> 2) + 256);
+      HEAPF32.fill(101325.0, OFF_RUN_IN_CELLS >>> 2, (OFF_RUN_EX_CELLS >>> 2) + 16 * RUN_CELL_STRIDE);
     }
 
     function sendCmd(op, a = 0, b = 0, c = 0, u32a = 0, f64a = 0.0, f64b = 0.0) {
@@ -254,6 +258,11 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_get_cyl_fire_offset: (k) => cylFire[k & 15],
       _wasm_get_runner_in_p: (k) => runInP[k & 15],
       _wasm_get_runner_ex_p: (k) => runExP[k & 15],
+      _wasm_pack_runner_cells_f32: () => {},
+      _wasm_get_runner_cell_count: () => (i32Blk[47] | 0),
+      _wasm_get_runner_cell_stride: () => RUN_CELL_STRIDE,
+      _wasm_get_runner_in_cells_ptr: () => OFF_RUN_IN_CELLS,
+      _wasm_get_runner_ex_cells_ptr: () => OFF_RUN_EX_CELLS,
 
       /* Phase 5C Getters */
       _wasm_cl_get_rpm: () => f64Blk[0],
@@ -482,6 +491,29 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
         silExtSockId.fill(-1);
         silExtV.fill(0.0);
         silExtAux1.fill(0.0);
+      }
+
+      // 5g. 1D Euler Runner cell-by-cell pressures -> HEAPF32[OFF_RUN_IN_CELLS / OFF_RUN_EX_CELLS]
+      const nRunCells = i32Blk[47] | 0;
+      const nCylRx = Math.max(1, Math.min(16, hdrU32[7] | 0));
+      const runBytes = nCylRx * nRunCells * 2 * 4;
+      if (nRunCells > 0 && nRunCells <= RUN_CELL_STRIDE && off + runBytes <= ab.byteLength) {
+        const inBase = OFF_RUN_IN_CELLS >>> 2;
+        const exBase = OFF_RUN_EX_CELLS >>> 2;
+        for (let k = 0; k < nCylRx; k++) {
+          const rowOff = inBase + k * RUN_CELL_STRIDE;
+          for (let c = 0; c < nRunCells; c++) {
+            HEAPF32[rowOff + c] = dv.getFloat32(off, true);
+            off += 4;
+          }
+        }
+        for (let k = 0; k < nCylRx; k++) {
+          const rowOff = exBase + k * RUN_CELL_STRIDE;
+          for (let c = 0; c < nRunCells; c++) {
+            HEAPF32[rowOff + c] = dv.getFloat32(off, true);
+            off += 4;
+          }
+        }
       }
 
       if (!settled) {

@@ -1,6 +1,25 @@
 import createEngineCore from './engine_core.mjs';
 import { createNativeWsModule } from './ws_bridge.js';
 import * as THREE from './vendor/three.module.min.js';
+/* === HMTECH_GLB_IMPORTS_BEGIN === */
+import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_mapper.js';
+import { parseGLB, buildThreeSceneFromGLB } from './glb_loader.js';
+import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
+import { createGlbNodeMapperUI } from './glb_node_mapper_ui.js';
+
+const glbState = {
+    mapper: new PhysicsPoseMapper(),
+    rig: null,
+    built: null,
+    lastParsed: null,
+    label: '',
+    manifest: createDefaultManifest('AUTOCAD_ZUP_MM_CRANK_Y', 'DOHC_PENTROOF'),
+    mode: 'procedural',
+    mapperUI: null,
+    lastHudMs: 0,
+};
+/* === HMTECH_GLB_IMPORTS_END === */
+
 
 const DT_LEGACY = 0.00025;
 const DT_PHASE5C = 0.00005;
@@ -857,6 +876,7 @@ function buildWebGLEngineScene() {
 
     const root = new THREE.Group();
     view3d.engineRoot = root;
+    syncGlbMapperAndRig();
 
     const crankMat = trackDisposable(new THREE.MeshStandardMaterial({
         color: 0x6c7a8e,
@@ -2029,6 +2049,7 @@ function update3DSceneFromPose(dt = 0.016) {
         updateSmokeSystem(dt, rpm, exhMdot, exhTempK, opacityPct, blackFrac, blueFrac, whiteFrac);
     }
 
+    updateGlbRigFromPose(dt);
     view3d.renderer.render(view3d.scene, view3d.camera);
 }
 
@@ -3389,3 +3410,258 @@ boot().catch((err) => {
     ui.pillRenderer.textContent = 'Boot Error (see console)';
     ui.pillRenderer.className = 'pill danger';
 });
+
+/* === HMTECH_GLB_UI_BEGIN === */
+/* ---------- Geometry-Physics Mapping, AutoCAD GLB Rig & Node Mapper Layer ---------- */
+const GLB_DEMO_SPECS = Object.freeze({
+    i4: { url: './assets/test_i4_autocad_zup_mm.glb', label: 'test_i4_zup_mm', layoutId: 4 },
+    v6: { url: './assets/test_v6_autocad_zup_mm.glb', label: 'test_v6_zup_mm', layoutId: 8 },
+    v8: { url: './assets/test_v8_autocad_zup_mm.glb', label: 'test_v8_zup_mm', layoutId: 9 },
+});
+
+function setGlbHudText(text) {
+    const el = document.getElementById('hud-glb-status');
+    if (el) el.textContent = text;
+}
+
+function applyGlbVisibility() {
+    const hasRig = !!glbState.rig;
+    if (view3d.engineRoot) {
+        view3d.engineRoot.visible = (!hasRig || glbState.mode !== 'glb');
+    }
+    if (glbState.rig && glbState.rig.engineRoot) {
+        glbState.rig.engineRoot.visible = (glbState.mode !== 'procedural');
+    }
+}
+
+function disposeGlbRigOnly() {
+    if (glbState.rig && glbState.rig.engineRoot && view3d.scene) {
+        glbState.rig.dispose();
+        view3d.scene.remove(glbState.rig.engineRoot);
+    }
+    if (glbState.built) {
+        glbState.built.dispose();
+        glbState.built = null;
+    }
+    glbState.rig = null;
+}
+
+function syncGlbMapperAndRig() {
+    if (state.wasm) {
+        glbState.mapper.configureFromBridge(state.wasm);
+    }
+    disposeGlbRigOnly();
+    if (!glbState.lastParsed || !view3d.scene) {
+        applyGlbVisibility();
+        if (glbState.mapperUI) glbState.mapperUI.refresh();
+        return;
+    }
+
+    const m = normalizeManifest(glbState.manifest);
+    glbState.manifest = m;
+    const basePreset = COORD_PRESETS[m.coordPreset] || COORD_PRESETS.AUTOCAD_ZUP_MM_CRANK_Y;
+    const coord = new CoordAdapter({
+        name: basePreset.name,
+        unitScale: basePreset.unitScale,
+        rotMat3: basePreset.rotMat3,
+        originOffsetM: m.originOffsetM,
+    });
+
+    const built = buildThreeSceneFromGLB(glbState.lastParsed, THREE);
+    const rig = new GlbRigAdapter(THREE, {
+        coord,
+        restPoseMode: m.restPoseMode,
+        manifest: m,
+    });
+    const rpt = rig.bindScene(built.root, glbState.mapper);
+    if (m.runnerWave) {
+        glbState.mapper.waveIntakeScalePa = (m.runnerWave.intakeScaleKpa || 25) * 1000.0;
+        glbState.mapper.waveExhaustScalePa = (m.runnerWave.exhaustScaleKpa || 140) * 1000.0;
+        rig.setWaveMode(m.runnerWave.mode || 'emissive');
+    }
+    view3d.scene.add(rig.engineRoot);
+    glbState.built = built;
+    glbState.rig = rig;
+    applyGlbVisibility();
+
+    const c = rpt.cylinders || {};
+    const vt = rpt.valvetrain || {};
+    const conf = (rpt.conflicts && rpt.conflicts.length > 0) ? ` · ⚠${rpt.conflicts.length}` : '';
+    setGlbHudText(
+        `GLB: ${glbState.label} · P${c.piston || 0}/R${c.conrod || 0}/V${c.valveIn || 0} · ${vt.type || 'DOHC'} ${vt.intakeTiltDeg}°/${vt.exhaustTiltDeg}°${conf}`
+    );
+    if (glbState.mapperUI) glbState.mapperUI.refresh();
+}
+
+function loadGlbArrayBuffer(buf, label) {
+    try {
+        const parsed = parseGLB(buf);
+        glbState.lastParsed = parsed;
+        glbState.label = label || 'custom.glb';
+        if (glbState.mode === 'procedural') {
+            glbState.mode = 'hybrid';
+            const selMode = document.getElementById('sel-glb-mode');
+    const selWave = document.getElementById('sel-glb-wave');
+            if (selMode) selMode.value = 'hybrid';
+        }
+        const btnClr = document.getElementById('btn-glb-clear');
+        if (btnClr) btnClr.disabled = false;
+        const btnMap = document.getElementById('btn-glb-mapper');
+        if (btnMap) btnMap.disabled = false;
+        syncGlbMapperAndRig();
+    } catch (err) {
+        setGlbHudText(`GLB Error: ${err && err.message ? err.message : String(err)}`);
+    }
+}
+
+function updateGlbRigFromPose(dt) {
+    if (!glbState.rig || !state.wasm || !state.poseView) return;
+    if (glbState.mode === 'procedural') {
+        glbState.rig.engineRoot.visible = false;
+        return;
+    }
+    glbState.mapper.updateFromBridge(state.wasm, state.poseView, dt);
+    glbState.rig.applyPose(glbState.mapper);
+
+    const root = glbState.rig.engineRoot;
+    root.visible = true;
+    if (view3d.engineRoot) {
+        root.rotation.z = view3d.engineRoot.rotation.z;
+        root.position.copy(view3d.engineRoot.position);
+    }
+    root.updateMatrixWorld();
+
+    const now = performance.now();
+    if (now - glbState.lastHudMs > 160) {
+        glbState.lastHudMs = now;
+        const rpt = glbState.rig.getBindingReport();
+        const c = rpt.cylinders || {};
+        const vt = rpt.valvetrain || {};
+        const errUm = (glbState.mapper.maxClosureErrM * 1e6).toFixed(2);
+        const conf = (rpt.conflicts && rpt.conflicts.length > 0) ? ` · ⚠${rpt.conflicts.length}` : '';
+        setGlbHudText(
+            `GLB: ${glbState.label} · P${c.piston || 0}/R${c.conrod || 0}/V${c.valveIn || 0} · ${vt.intakeTiltDeg}°/${vt.exhaustTiltDeg}° · err ${errUm} um${conf}`
+        );
+    }
+}
+
+function initGlbRigUI() {
+    const fileInput = document.getElementById('glb-file-input');
+    const btnUpload = document.getElementById('btn-glb-upload');
+    const selDemo = document.getElementById('sel-glb-demo');
+    const btnDemo = document.getElementById('btn-glb-demo');
+    const btnMapper = document.getElementById('btn-glb-mapper');
+    const btnClear = document.getElementById('btn-glb-clear');
+    const selCoord = document.getElementById('sel-glb-coord');
+    const selMode = document.getElementById('sel-glb-mode');
+    const panelEl = document.getElementById('glb-mapper-panel');
+
+    glbState.mapperUI = createGlbNodeMapperUI(panelEl, {
+        getRig: () => glbState.rig,
+        getManifest: () => glbState.manifest,
+        getNCyl: () => glbState.mapper.nCyl,
+        getLabel: () => glbState.label,
+        onManifestChanged: () => {
+            if (selCoord) selCoord.value = glbState.manifest.coordPreset;
+            if (glbState.lastParsed) syncGlbMapperAndRig();
+        },
+        onManifestLoaded: (normManifest, fileName) => {
+            glbState.manifest = normManifest;
+            if (selCoord) selCoord.value = normManifest.coordPreset;
+            if (glbState.lastParsed) syncGlbMapperAndRig();
+            else setGlbHudText(`Manifest loaded (${fileName}) — now load .glb`);
+        },
+    });
+
+    if (btnUpload && fileInput) {
+        btnUpload.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', async (ev) => {
+            const file = ev.target.files && ev.target.files[0];
+            if (!file) return;
+            setGlbHudText(`GLB: Loading ${file.name}...`);
+            const buf = await file.arrayBuffer();
+            loadGlbArrayBuffer(buf, file.name);
+            fileInput.value = '';
+        });
+    }
+
+    if (btnDemo) {
+        btnDemo.addEventListener('click', async () => {
+            const key = (selDemo && selDemo.value) || 'i4';
+            const spec = GLB_DEMO_SPECS[key] || GLB_DEMO_SPECS.i4;
+            try {
+                // Auto-switch engine layout to match selected I4 / V6 / V8 demo assembly
+                if (typeof initEngine === 'function' && state.layoutId !== spec.layoutId) {
+                    const laySel = document.getElementById('sel-layout') || document.getElementById('layout-select');
+                    if (laySel) laySel.value = String(spec.layoutId);
+                    initEngine(spec.layoutId, state.fuelMode, false);
+                }
+                setGlbHudText(`GLB: Fetching ${spec.label}...`);
+                const res = await fetch(spec.url);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const buf = await res.arrayBuffer();
+                loadGlbArrayBuffer(buf, spec.label);
+            } catch (err) {
+                setGlbHudText(`GLB Fetch Fail: ${err.message}`);
+            }
+        });
+    }
+
+    if (btnMapper) {
+        btnMapper.addEventListener('click', () => {
+            if (!glbState.mapperUI) return;
+            const opened = glbState.mapperUI.toggle();
+            btnMapper.classList.toggle('active', opened);
+        });
+    }
+
+    if (btnClear) {
+        btnClear.addEventListener('click', () => {
+            glbState.lastParsed = null;
+            glbState.label = '';
+            glbState.mode = 'procedural';
+            if (selMode) selMode.value = 'procedural';
+            btnClear.disabled = true;
+            if (btnMapper) {
+                btnMapper.disabled = true;
+                btnMapper.classList.remove('active');
+            }
+            if (glbState.mapperUI) glbState.mapperUI.setOpen(false);
+            disposeGlbRigOnly();
+            applyGlbVisibility();
+            setGlbHudText('GLB: Procedural Only');
+        });
+    }
+
+    if (selCoord) {
+        selCoord.addEventListener('change', () => {
+            glbState.manifest.coordPreset = selCoord.value;
+            if (glbState.lastParsed) syncGlbMapperAndRig();
+        });
+    }
+
+    if (selWave) {
+        selWave.addEventListener('change', () => {
+            if (!glbState.manifest.runnerWave) glbState.manifest.runnerWave = {};
+            glbState.manifest.runnerWave.mode = selWave.value;
+            if (glbState.rig) glbState.rig.setWaveMode(selWave.value);
+        });
+    }
+
+    if (selMode) {
+        selMode.addEventListener('change', () => {
+            glbState.mode = selMode.value;
+            applyGlbVisibility();
+            if (!glbState.rig && glbState.mode !== 'procedural') {
+                setGlbHudText('GLB: Load a .glb or click Load Test');
+            }
+        });
+    }
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initGlbRigUI, { once: true });
+} else {
+    initGlbRigUI();
+}
+/* === HMTECH_GLB_UI_END === */

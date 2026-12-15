@@ -1,0 +1,17 @@
+{
+  "schema": "hmtech.rig_manifest.v1",
+  "coordPreset": "AUTOCAD_ZUP_MM_CRANK_Y",
+  "restPoseMode": "assembled_theta0",
+  "originOffsetM": [
+    0,
+    0,
+    0
+  ],
+  "valvetrain": {
+    "type": "DOHC",
+    "intakeTiltDeg": 20.0,
+    "exhaustTiltDeg": 20.0,
+    "mirrorVBank": true
+  },
+  "nodeMap": {}
+}

@@ -17,6 +17,13 @@ static SimClosedLoop  g_cl;
 static SimClTelemetry g_cl_telem;
 static double         g_trace_ring[WASM_TRACE_RING_CAP * WASM_TRACE_STRIDE];
 static float          g_pose_f32[KIN_MAX_CYL * POSE_STRIDE];
+#define RUNNER_VIS_MAX_CELLS 32
+static float g_run_in_cells_f32[KIN_MAX_CYL * RUNNER_VIS_MAX_CELLS];
+static float g_run_ex_cells_f32[KIN_MAX_CYL * RUNNER_VIS_MAX_CELLS];
+static int   g_run_vis_cells = 0;
+
+void wasm_pack_runner_cells_f32(void);
+
 static float          g_audio_ring[WASM_AUDIO_RING_LEN];
 static uint32_t       g_trace_write_idx  = 0u;
 static uint32_t       g_trace_latest_idx = 0u;
@@ -190,6 +197,7 @@ void wasm_pack_pose_f32(void)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
         refresh_cl_pose_f32();
+        wasm_pack_runner_cells_f32();
         return;
     }
     const double *src = (const double *)g_sim.pose;
@@ -208,6 +216,7 @@ void wasm_pack_pose_f32(void)
     for (i = 0; i < total; ++i) {
         g_pose_f32[i] = (float)src[i];
     }
+    wasm_pack_runner_cells_f32();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -735,6 +744,91 @@ double wasm_get_runner_ex_p(int cyl_idx)
     p = &g_sim.pipes[2 * cyl_idx + 1];
     core_pipe1d_cell_prim(p, p->U, GLO(p), &r, &u, &press, &T, &a);
     return press;
+}
+
+static void pack_pipe_cells_f32(const Pipe1D *p, float *dst, int n_out, int reverse)
+{
+    int i;
+    int nc;
+    if (!p || !dst || n_out <= 0) {
+        return;
+    }
+    nc = p->n_cells;
+    if (nc < PIPE_MIN_RUNNER_CELLS || nc > PIPE_MAX_CELLS) {
+        for (i = 0; i < n_out; ++i) dst[i] = (float)CORE_P_ATM;
+        return;
+    }
+    for (i = 0; i < n_out; ++i) {
+        int src_i = (n_out == nc || n_out <= 1)
+            ? i
+            : (int)(((long)i * (long)(nc - 1)) / (long)(n_out - 1));
+        int phys_i = reverse ? (nc - 1 - src_i) : src_i;
+        double r = 0.0, u = 0.0, press = CORE_P_ATM, T = 300.0, a = 340.0;
+        core_pipe1d_cell_prim(p, p->U, CELL(phys_i), &r, &u, &press, &T, &a);
+        dst[i] = (float)press;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_pack_runner_cells_f32(void)
+{
+    int k, n_cyl, n_cells = 0;
+    if (g_active_mode == 1 && g_cl_initialized) {
+        n_cyl = g_cl.crank_cfg.n_cyl;
+        if (n_cyl > KIN_MAX_CYL) n_cyl = KIN_MAX_CYL;
+        if (g_cl.enable_1d_euler && n_cyl > 0) {
+            n_cells = g_cl.pipe_in[0].n_cells;
+            if (n_cells > RUNNER_VIS_MAX_CELLS) n_cells = RUNNER_VIS_MAX_CELLS;
+            if (n_cells < PIPE_MIN_RUNNER_CELLS) n_cells = 0;
+            for (k = 0; k < n_cyl && n_cells > 0; ++k) {
+                /* Intake: cell 0 = plenum (s=0), cell n-1 = valve port (s=1) */
+                pack_pipe_cells_f32(&g_cl.pipe_in[k], &g_run_in_cells_f32[k * RUNNER_VIS_MAX_CELLS], n_cells, 0);
+                /* Exhaust: reverse so cell 0 = collector (s=0), cell n-1 = valve port (s=1) */
+                pack_pipe_cells_f32(&g_cl.pipe_ex[k], &g_run_ex_cells_f32[k * RUNNER_VIS_MAX_CELLS], n_cells, 1);
+            }
+        }
+        g_run_vis_cells = n_cells;
+        return;
+    }
+    if (g_initialized && g_sim.physics_mode == (int)SIM_PHYS_COUPLED_0D_1D && g_sim.n_pipes >= 2) {
+        n_cyl = g_sim.crank_cfg.n_cyl;
+        if (n_cyl > KIN_MAX_CYL) n_cyl = KIN_MAX_CYL;
+        if (2 * n_cyl > g_sim.n_pipes) n_cyl = g_sim.n_pipes / 2;
+        if (n_cyl > 0) {
+            n_cells = g_sim.pipes[0].n_cells;
+            if (n_cells > RUNNER_VIS_MAX_CELLS) n_cells = RUNNER_VIS_MAX_CELLS;
+            if (n_cells < PIPE_MIN_RUNNER_CELLS) n_cells = 0;
+            for (k = 0; k < n_cyl && n_cells > 0; ++k) {
+                pack_pipe_cells_f32(&g_sim.pipes[2 * k + 0], &g_run_in_cells_f32[k * RUNNER_VIS_MAX_CELLS], n_cells, 0);
+                pack_pipe_cells_f32(&g_sim.pipes[2 * k + 1], &g_run_ex_cells_f32[k * RUNNER_VIS_MAX_CELLS], n_cells, 1);
+            }
+        }
+    }
+    g_run_vis_cells = n_cells;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_runner_cell_count(void)
+{
+    return g_run_vis_cells;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_get_runner_cell_stride(void)
+{
+    return RUNNER_VIS_MAX_CELLS;
+}
+
+EMSCRIPTEN_KEEPALIVE
+float *wasm_get_runner_in_cells_ptr(void)
+{
+    return g_run_in_cells_f32;
+}
+
+EMSCRIPTEN_KEEPALIVE
+float *wasm_get_runner_ex_cells_ptr(void)
+{
+    return g_run_ex_cells_f32;
 }
 
 /* ============================================================================

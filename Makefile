@@ -275,3 +275,11 @@ clean:
 	rm -rf $(BUILD_DIR)
 
 -include $(DEPS)
+
+.PHONY: test_geom
+test_geom: wasm
+	node tests/test_geom_physics_layer.mjs
+
+.PHONY: test_wave
+test_wave: server wasm
+	node tests/test_1d_wave_vis.mjs /tmp/engine_ws_server

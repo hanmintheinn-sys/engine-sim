@@ -65,6 +65,11 @@ extern double        wasm_get_geom_e_pin(void);
 extern double        wasm_get_geom_cr(void);
 extern double        wasm_get_runner_in_p(int cyl_idx);
 extern double        wasm_get_runner_ex_p(int cyl_idx);
+extern void          wasm_pack_runner_cells_f32(void);
+extern int           wasm_get_runner_cell_count(void);
+extern int           wasm_get_runner_cell_stride(void);
+extern float        *wasm_get_runner_in_cells_ptr(void);
+extern float        *wasm_get_runner_ex_cells_ptr(void);
 extern double        wasm_sil_get_sensor_v(int sock_id);
 extern double        wasm_sil_get_sensor_aux1(int sock_id);
 extern void          wasm_sil_set_fault(int sock_id, int fault_flags);
@@ -405,6 +410,11 @@ static int ws_stream_snapshot(uint32_t executed_steps)
         return 0;
     }
 
+    int      n_run_cells;
+    wasm_pack_runner_cells_f32();
+    n_run_cells = wasm_get_runner_cell_count();
+    if (n_run_cells < 0) n_run_cells = 0;
+    if (n_run_cells > 32) n_run_cells = 32;
     dtc_max = wasm_cl_get_dtc_max();
     if (dtc_max < 8) dtc_max = 8;
     if (dtc_max > 32) dtc_max = 32;
@@ -487,7 +497,7 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     put_i32(g_ws_tx, &off, dtc_max);
     for (i = 6; i < 11; ++i) put_i32(g_ws_tx, &off, sock_ids[i]);
     put_i32(g_ws_tx, &off, 5);
-    put_i32(g_ws_tx, &off, 0);
+    put_i32(g_ws_tx, &off, n_run_cells);
 
     /* 3. Scalar Float64 Block (64 x double = 512 bytes) */
     put_f64(g_ws_tx, &off, wasm_get_rpm());
@@ -607,6 +617,25 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     if (off + 80u <= WS_TX_BUF_CAP) {
         for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_v(sock_ids[i]));
         for (i = 6; i < 11; ++i) put_f64(g_ws_tx, &off, wasm_sil_get_sensor_aux1(sock_ids[i]));
+    }
+
+    /* 5g. 1D Euler Runner cell-by-cell pressures (n_cyl * n_run_cells * 2 float32) */
+    if (n_run_cells > 0) {
+        int stride = wasm_get_runner_cell_stride();
+        const float *in_cells = wasm_get_runner_in_cells_ptr();
+        const float *ex_cells = wasm_get_runner_ex_cells_ptr();
+        size_t need = (size_t)n_cyl * (size_t)n_run_cells * 2u * sizeof(float);
+        if (in_cells && ex_cells && stride >= n_run_cells && off + need <= WS_TX_BUF_CAP) {
+            size_t row_bytes = (size_t)n_run_cells * sizeof(float);
+            for (k = 0; k < n_cyl; ++k) {
+                memcpy(g_ws_tx + off, &in_cells[k * stride], row_bytes);
+                off += row_bytes;
+            }
+            for (k = 0; k < n_cyl; ++k) {
+                memcpy(g_ws_tx + off, &ex_cells[k * stride], row_bytes);
+                off += row_bytes;
+            }
+        }
     }
 
     if (ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
@@ -835,6 +864,8 @@ static const char *mime_for_path(const char *p)
     if (strcmp(dot, ".css")  == 0) return "text/css; charset=utf-8";
     if (strcmp(dot, ".json") == 0) return "application/json";
     if (strcmp(dot, ".svg")  == 0) return "image/svg+xml";
+    if (strcmp(dot, ".glb")  == 0) return "model/gltf-binary";
+    if (strcmp(dot, ".gltf") == 0) return "model/gltf+json";
     return "application/octet-stream";
 }
 
