@@ -48,6 +48,14 @@ def main() -> int:
     app_missing_ws = [s for s in app_syms if s not in ws_methods]
     bench_missing_c = [s[1:] for s in bench_syms if s.startswith("_wasm_") and s[1:] not in exports_c]
     bench_missing_ws = [s for s in bench_syms if s not in ws_methods]
+    rec_js = read("web/telemetry_recorder.js")
+    rec_calls = sorted(set(re.findall(r"\.(?:_(?:wasm|ws)_[a-zA-Z0-9_]+)", rec_js)))
+    rec_syms = sorted({c.lstrip(".") for c in rec_calls})
+    rec_missing_c = [s[1:] for s in rec_syms if s.startswith("_wasm_") and s[1:] not in exports_c]
+    rec_missing_ws = [s for s in rec_syms if s not in ws_methods]
+    assert not rec_missing_c, f"telemetry_recorder.js missing in C exports: {rec_missing_c}"
+    assert not rec_missing_ws, f"telemetry_recorder.js missing in ws_bridge.js: {rec_missing_ws}"
+
 
     assert not app_missing_c, f"app.js missing in C exports: {app_missing_c}"
     assert not app_missing_ws, f"app.js missing in ws_bridge.js: {app_missing_ws}"
@@ -70,9 +78,9 @@ def main() -> int:
 
     # 3. Verify CMD_* opcodes 1..22
     cmds = re.findall(r"(CMD_[A-Z0-9_]+)\s*=\s*(\d+)", ws_server_c)
-    assert len(cmds) == 22, f"Expected 22 CMD opcodes, got {len(cmds)}: {cmds}"
+    assert len(cmds) == 27, f"Expected 27 CMD opcodes, got {len(cmds)}: {cmds}"
     cmd_ids = [int(v) for _, v in cmds]
-    assert cmd_ids == list(range(1, 23)), f"Non-contiguous CMD IDs: {cmd_ids}"
+    assert cmd_ids == list(range(1, 28)), f"Non-contiguous CMD IDs: {cmd_ids}"
 
     # 4. Verify DTC table size and enums
     m_dtc_max = re.search(r"#define\s+ECU_DTC_MAX\s+(\d+)", ecuf_h)

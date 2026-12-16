@@ -14,6 +14,7 @@ typedef struct {
     uint32_t div_fast;       /* ticks per fast tier   (default 1   = 50 us)    */
     uint32_t div_med;        /* ticks per medium tier (default 20  = 1.0 ms)   */
     uint32_t div_slow;       /* ticks per slow tier   (default 200 = 10.0 ms)  */
+    uint32_t div_1d;         /* ticks per 1D gas-dyn  (default 2   = 100 us)   */
 } MasterClockCfg;
 
 typedef struct {
@@ -22,10 +23,11 @@ typedef struct {
     double   dt_fast_s;      /* s, fast tier dt                                */
     double   dt_med_s;       /* s, medium tier dt                              */
     double   dt_slow_s;      /* s, slow tier dt                                */
+    double   dt_1d_s;        /* s, 1D gas-dynamics tier dt                     */
     int32_t  run_fast;       /* 1 on ticks where fast tier executes            */
     int32_t  run_med;        /* 1 on ticks where medium tier executes          */
-    int32_t  run_slow;       /* 1 on ticks where slow tier executes            */
-    int32_t  _pad0;
+    int32_t  run_slow;       /* 1 on ticks where slow tier executes          */
+    int32_t  run_1d;         /* 1 on ticks where 1D gas-dynamics executes      */
 } ClockTickFlags;
 
 typedef struct {
@@ -34,6 +36,7 @@ typedef struct {
     uint64_t       cnt_fast;
     uint64_t       cnt_med;
     uint64_t       cnt_slow;
+    uint64_t       cnt_1d;
     double         time_s;
 } MasterClock;
 
@@ -109,6 +112,8 @@ typedef struct {
 /* Master Clock API */
 void core_clock_init_default(MasterClock *clk);
 void core_clock_reset(MasterClock *clk);
+int  core_clock_set_1d_divider(MasterClock *clk, uint32_t div_1d);
+int  core_clock_set_cfg(MasterClock *clk, const MasterClockCfg *cfg);
 void core_clock_step(MasterClock *clk, ClockTickFlags *flags);
 
 /* Environment Boundary API */

@@ -8,6 +8,7 @@ import {
 } from './engine_spec_loader.js';
 /* === HMTECH_GLB_IMPORTS_BEGIN === */
 import { PhysicsStateBuffer } from './physics_state_buffer.js';
+import { DeterministicReplayController } from './telemetry_recorder.js';
 import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper , computeExhaustBlackbody } from './geom_physics_mapper.js';
 import { parseGLB, buildThreeSceneFromGLB, verifyGlbSha256 } from './glb_loader.js';
 import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
@@ -3557,6 +3558,7 @@ function tick(nowMs) {
     }
 
     update3DSceneFromPose(frameDt || 0.016, alpha, true);
+    if (m8Recorder.recording) m8Recorder.sampleTelemetryIfRecording(state.wasm, state.stateBuffer);
     updateTelemetryUI(executed);
     requestAnimationFrame(tick);
 }
@@ -4027,3 +4029,187 @@ if (document.readyState === 'loading') {
     initGlbRigUI();
 }
 /* === HMTECH_GLB_UI_END === */
+
+/* === HMTECH_M8_REPLAY_UI_START === */
+const m8Recorder = new DeterministicReplayController(4096);
+
+function m8DownloadText(filename, text, mime) {
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function initM8ReplayUI() {
+    const btnRec = document.getElementById('btn-m8-rec');
+    const btnCsv = document.getElementById('btn-m8-csv');
+    const btnExport = document.getElementById('btn-m8-export');
+    const btnLoad = document.getElementById('btn-m8-load');
+    const fileIn = document.getElementById('m8-replay-file');
+    const btnPlay = document.getElementById('btn-m8-play');
+    const btnVerify = document.getElementById('btn-m8-verify');
+    const scrub = document.getElementById('m8-scrub-range');
+    const selDiv1d = document.getElementById('sel-m8-div1d');
+    const badge = document.getElementById('m8-hash-badge');
+    if (!btnRec || !badge) return;
+
+    const setBadge = (text, color) => {
+        badge.textContent = text;
+        badge.style.color = color || 'var(--muted)';
+        badge.style.borderColor = color || 'var(--border)';
+    };
+
+    const syncButtons = () => {
+        btnRec.textContent = m8Recorder.recording ? 'Stop' : 'Rec';
+        if (btnCsv) btnCsv.disabled = m8Recorder.ring.count === 0;
+        if (btnExport) btnExport.disabled = !m8Recorder.replayDoc;
+        if (btnPlay) {
+            btnPlay.disabled = !m8Recorder.replayDoc;
+            btnPlay.textContent = m8Recorder.replayPlaying ? 'Pause' : 'Play';
+        }
+        if (btnVerify) btnVerify.disabled = !m8Recorder.replayDoc;
+        if (scrub) scrub.disabled = !m8Recorder.replayDoc;
+    };
+
+    if (selDiv1d) {
+        selDiv1d.addEventListener('change', () => {
+            if (!state.wasm || !state.wasm._wasm_cl_set_1d_divider) return;
+            const d = Math.max(1, parseInt(selDiv1d.value, 10) || 2);
+            state.wasm._wasm_cl_set_1d_divider(d);
+        });
+    }
+
+    btnRec.addEventListener('click', async () => {
+        if (!state.wasm || !isPhase5C()) {
+            setBadge('CLOSED-LOOP ONLY', '#f59e0b');
+            return;
+        }
+        try {
+            if (!m8Recorder.recording) {
+                const div1d = selDiv1d ? (parseInt(selDiv1d.value, 10) || 2) : 2;
+                await m8Recorder.startRecording(state.wasm, {
+                    layoutId: state.layoutId,
+                    engType: state.clEngType,
+                    initTempK: 358.15,
+                    seed: 42,
+                    div1d,
+                    enable1dEuler: state.wasm._wasm_cl_get_1d_euler ? (state.wasm._wasm_cl_get_1d_euler() === 1) : false,
+                    checkpointIntervalTicks: 20000,
+                    initialControls: {
+                        keyRun: state.ecuEnabled,
+                        keyCrank: state.starterHold || state.starterLatch,
+                        pedal: Number(state.pedal) || 0.0,
+                        acClutch: !!state.acClutchCmd,
+                        dynoTorqueNm: Number(state.brakeNm) || 0.0,
+                        clutchEngaged: !!state.clutchEngaged,
+                    },
+                });
+                setBadge('RECORDING...', '#ef4444');
+            } else {
+                const doc = await m8Recorder.stopRecording(state.wasm);
+                setBadge(`REC ${doc.cmdLog.length}c / ${doc.checkpoints.length}ck · ${doc.sha256.slice(0, 10)}`, '#22c55e');
+            }
+            syncButtons();
+        } catch (err) {
+            setBadge(`ERR: ${err.message}`, '#ef4444');
+        }
+    });
+
+    if (btnCsv) {
+        btnCsv.addEventListener('click', () => {
+            if (m8Recorder.ring.count === 0) return;
+            m8DownloadText('hmtech_telemetry.csv', m8Recorder.ring.toCSV(), 'text/csv;charset=utf-8');
+        });
+    }
+
+    if (btnExport) {
+        btnExport.addEventListener('click', () => {
+            if (!m8Recorder.replayDoc) return;
+            m8DownloadText('hmtech_session.hmreplay.json', JSON.stringify(m8Recorder.replayDoc, null, 2), 'application/json');
+        });
+    }
+
+    if (btnLoad && fileIn) {
+        btnLoad.addEventListener('click', () => fileIn.click());
+        fileIn.addEventListener('change', async () => {
+            const f = fileIn.files && fileIn.files[0];
+            if (!f || !state.wasm) return;
+            try {
+                const txt = await f.text();
+                await m8Recorder.prepareReplay(state.wasm, txt);
+                if (scrub) scrub.value = '0';
+                setBadge(`LOADED ${m8Recorder.replayDoc.checkpoints.length}ck · READY`, '#38bdf8');
+                syncButtons();
+            } catch (err) {
+                setBadge(`LOAD ERR: ${err.message}`, '#ef4444');
+            } finally {
+                fileIn.value = '';
+            }
+        });
+    }
+
+    if (btnPlay) {
+        btnPlay.addEventListener('click', () => {
+            if (!m8Recorder.replayDoc || !state.wasm) return;
+            m8Recorder.replayPlaying = !m8Recorder.replayPlaying;
+            state.paused = !m8Recorder.replayPlaying;
+            if (state.wasm.isNativeWs && state.wasm._ws_set_paused) {
+                state.wasm._ws_set_paused(state.paused ? 1 : 0);
+            }
+            setBadge(m8Recorder.replayPlaying ? 'REPLAY PLAYING' : 'REPLAY PAUSED', '#38bdf8');
+            syncButtons();
+        });
+    }
+
+    if (btnVerify) {
+        btnVerify.addEventListener('click', async () => {
+            if (!m8Recorder.replayDoc || !state.wasm) return;
+            try {
+                setBadge('VERIFYING...', '#f59e0b');
+                const endTick = BigInt(m8Recorder.replayDoc.endTickU64 || '0');
+                const res = await m8Recorder.scrubToTick(state.wasm, endTick);
+                if (scrub) scrub.value = '1000';
+                if (res.ok) {
+                    setBadge(`HASH MATCH (${res.matched}/${res.expectedTotal}) ${res.liveHash.slice(0, 10)}`, '#22c55e');
+                } else {
+                    setBadge(`HASH MISMATCH @${res.firstMismatch ? res.firstMismatch.tick_u64 : '?'}`, '#ef4444');
+                }
+            } catch (err) {
+                setBadge(`VERIFY ERR: ${err.message}`, '#ef4444');
+            }
+        });
+    }
+
+    if (scrub) {
+        scrub.addEventListener('change', async () => {
+            if (!m8Recorder.replayDoc || !state.wasm) return;
+            try {
+                const frac = Math.max(0, Math.min(1000, parseInt(scrub.value, 10) || 0));
+                const endTick = BigInt(m8Recorder.replayDoc.endTickU64 || '0');
+                const target = (endTick * BigInt(frac)) / 1000n;
+                const res = await m8Recorder.scrubToTick(state.wasm, target);
+                setBadge(
+                    res.ok
+                        ? `SCRUB t=${target.toString()} · MATCH ${res.liveHash.slice(0, 8)}`
+                        : `SCRUB t=${target.toString()} · MISMATCH`,
+                    res.ok ? '#22c55e' : '#ef4444'
+                );
+            } catch (err) {
+                setBadge(`SCRUB ERR: ${err.message}`, '#ef4444');
+            }
+        });
+    }
+    syncButtons();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initM8ReplayUI, { once: true });
+} else {
+    initM8ReplayUI();
+}
+/* === HMTECH_M8_REPLAY_UI_END === */

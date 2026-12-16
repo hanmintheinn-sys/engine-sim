@@ -2,6 +2,40 @@
 // Zero per-frame GC allocations; exposes exact _wasm_* + HEAPF64/HEAPF32 API.
 
 const SIM5_MAGIC = 0x53494D35;
+const HMRP_MAGIC = 0x484D5250;
+const CMD_CL_SET_1D_DIVIDER = 23;
+const CMD_CL_STEP_TICKS = 24;
+const CMD_REPLAY_CTRL = 25;
+const CMD_REPLAY_LOAD_ENTRIES = 26;
+const CMD_REPLAY_SYNC = 27;
+const M8_HEX_LUT = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+function m8BytesToHex(u8, off, len) {
+  let s = '';
+  for (let i = 0; i < len; i++) s += M8_HEX_LUT[u8[off + i] & 0xFF];
+  return s;
+}
+function m8HexToBytes(hex) {
+  const n = hex.length >>> 1;
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) & 0xFF;
+  return out;
+}
+function m8ParseDigest(dv, u8, off) {
+  const tickLo = dv.getUint32(off, true);
+  const tickHi = dv.getUint32(off + 4, true);
+  const simTimeS = dv.getFloat64(off + 8, true);
+  const fnvLo = dv.getUint32(off + 16, true);
+  const fnvHi = dv.getUint32(off + 20, true);
+  return {
+    tick_u64: ((BigInt(tickHi >>> 0) << 32n) | BigInt(tickLo >>> 0)).toString(),
+    sim_time_s: simTimeS,
+    fnvLo: fnvLo >>> 0,
+    fnvHi: fnvHi >>> 0,
+    fnv64: '0x' + (fnvHi >>> 0).toString(16).padStart(8, '0') + (fnvLo >>> 0).toString(16).padStart(8, '0'),
+    sha256: m8BytesToHex(u8, off + 24, 32),
+  };
+}
+
 const HMPA_MAGIC = 0x484D5041;
 const PROFILE_ABI_VERSION = 1;
 const PROFILE_POD_SIZE = 7472;
@@ -94,6 +128,73 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     const pendingProfileAcks = new Map();
     const profileTxBuf = new Uint8Array(24 + PROFILE_POD_SIZE);
     const profileTxDv = new DataView(profileTxBuf.buffer);
+    let m8Div1d = 2;
+    let m8CkptInterval = 0;
+    let m8RecActive = 0;
+    let m8ReplayArmed = 0;
+    let m8ReplayApplied = 0;
+    let m8LastLiveDigest = { tick_u64: '0', sim_time_s: 0.0, fnvLo: 0, fnvHi: 0, fnv64: '0x0000000000000000', sha256: '0'.repeat(64) };
+    let m8LastCheckpoints = [];
+    let m8LastCmdLog = [];
+    let replayReqSeq = 1;
+    const pendingReplaySyncs = new Map();
+
+    function sendReplaySync(timeoutOverrideMs = 20000) {
+      return new Promise((res, rej) => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          rej(new Error('Native WebSocket not open for replay sync'));
+          return;
+        }
+        const seq = (replayReqSeq++) >>> 0 || 1;
+        const t = setTimeout(() => {
+          pendingReplaySyncs.delete(seq);
+          rej(new Error(`Timed out waiting for HMRP replay sync (seq=${seq})`));
+        }, timeoutOverrideMs);
+        pendingReplaySyncs.set(seq, (payload) => {
+          clearTimeout(t);
+          res(payload);
+        });
+        sendCmd(CMD_REPLAY_SYNC, 0, 0, 0, seq, 0.0, 0.0);
+      });
+    }
+
+    function sendReplayLoadEntries(entries, clearFirst = true, timeoutOverrideMs = 20000) {
+      return new Promise((res, rej) => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          rej(new Error('Native WebSocket not open for replay load'));
+          return;
+        }
+        const list = Array.isArray(entries) ? entries : [];
+        const seq = (replayReqSeq++) >>> 0 || 1;
+        const total = 16 + list.length * 32;
+        const buf = new ArrayBuffer(total);
+        const u8 = new Uint8Array(buf);
+        const dv = new DataView(buf);
+        u8[0] = CMD_REPLAY_LOAD_ENTRIES;
+        u8[1] = clearFirst ? 1 : 0;
+        dv.setUint32(4, seq, true);
+        dv.setUint32(8, list.length >>> 0, true);
+        for (let i = 0; i < list.length; i++) {
+          const ent = list[i];
+          const tk = BigInt(ent.tick_u64 || 0);
+          const base = 16 + i * 32;
+          dv.setUint32(base, Number(tk & 0xFFFFFFFFn) >>> 0, true);
+          dv.setUint32(base + 4, Number((tk >> 32n) & 0xFFFFFFFFn) >>> 0, true);
+          const raw = (ent.cmd_24B instanceof Uint8Array) ? ent.cmd_24B : m8HexToBytes(ent.cmd_24B);
+          u8.set(raw.subarray(0, 24), base + 8);
+        }
+        const t = setTimeout(() => {
+          pendingReplaySyncs.delete(seq);
+          rej(new Error(`Timed out waiting for HMRP replay load ACK (seq=${seq})`));
+        }, timeoutOverrideMs);
+        pendingReplaySyncs.set(seq, (payload) => {
+          clearTimeout(t);
+          res(payload);
+        });
+        ws.send(buf);
+      });
+    }
+
 
     function sendProfileFrame(seed = 1) {
       if (ws.readyState !== WebSocket.OPEN) {
@@ -266,6 +367,69 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_swap_harness_sens_pins: (a, b) => sendCmd(15, a | 0, b | 0),
       _wasm_clear_dtcs: () => sendCmd(16),
       _wasm_sil_set_fault: (sockId, flags) => sendCmd(17, 0, 0, 0, sockId >>> 0, flags, 0.0),
+      // Phase M8 Multi-Rate Divider, Digest, Checkpoints & Deterministic Replay Parity
+      _wasm_cl_set_1d_divider: (div1d) => {
+        const d = Math.max(1, div1d | 0);
+        m8Div1d = d;
+        return sendCmd(CMD_CL_SET_1D_DIVIDER, d < 255 ? d : 255, 0, 0, d >>> 0) ? 0 : -1;
+      },
+      _wasm_cl_get_1d_divider: () => m8Div1d,
+      _wasm_cl_step_ticks: (nTicks) => {
+        const n = nTicks >>> 0;
+        return (n > 0 && sendCmd(CMD_CL_STEP_TICKS, 0, 0, 0, n)) ? 0 : 0;
+      },
+      _wasm_cl_step_to_tick: (targetLo, targetHi) => {
+        const target = (BigInt(targetHi >>> 0) << 32n) | BigInt(targetLo >>> 0);
+        if (target <= tickCurrU64) return 0;
+        let rem = target - tickCurrU64;
+        while (rem > 0n) {
+          const chunk = rem > 500000n ? 500000 : Number(rem);
+          sendCmd(CMD_CL_STEP_TICKS, 0, 0, 0, chunk >>> 0);
+          rem -= BigInt(chunk);
+        }
+        return 0;
+      },
+      _wasm_cl_compute_digest: () => { sendCmd(CMD_REPLAY_SYNC, 0, 0, 0, 0); },
+      _wasm_cl_get_digest_fnv_lo: () => m8LastLiveDigest.fnvLo >>> 0,
+      _wasm_cl_get_digest_fnv_hi: () => m8LastLiveDigest.fnvHi >>> 0,
+      _wasm_cl_get_digest_ptr: () => 0,
+      _wasm_cl_get_digest_hex_ptr: () => 0,
+      _wasm_cl_ckpt_set_interval: (iv) => {
+        m8CkptInterval = iv >>> 0;
+        sendCmd(CMD_REPLAY_CTRL, 4, 0, 0, m8CkptInterval);
+      },
+      _wasm_cl_ckpt_get_interval: () => m8CkptInterval >>> 0,
+      _wasm_cl_ckpt_capture_now: () => { sendCmd(CMD_REPLAY_CTRL, 5); },
+      _wasm_cl_ckpt_clear: () => { m8LastCheckpoints = []; sendCmd(CMD_REPLAY_CTRL, 6); },
+      _wasm_cl_ckpt_count: () => m8LastCheckpoints.length >>> 0,
+      _wasm_cl_ckpt_drain_copy: () => m8LastCheckpoints.length >>> 0,
+      _wasm_cl_ckpt_drain_ptr: () => 0,
+      _wasm_cl_cmd_log_set_active: (active) => {
+        m8RecActive = active ? 1 : 0;
+        if (m8RecActive) lastCtrlSig = '';
+        sendCmd(CMD_REPLAY_CTRL, m8RecActive ? 1 : 2);
+      },
+      _wasm_cl_cmd_log_is_active: () => m8RecActive,
+      _wasm_cl_cmd_log_clear: () => { m8LastCmdLog = []; sendCmd(CMD_REPLAY_CTRL, 3); },
+      _wasm_cl_cmd_log_count: () => m8LastCmdLog.length >>> 0,
+      _wasm_cl_cmd_log_drain_copy: () => m8LastCmdLog.length >>> 0,
+      _wasm_cl_cmd_log_drain_ptr: () => 0,
+      _wasm_cl_replay_clear: () => { sendCmd(CMD_REPLAY_CTRL, 7); },
+      _wasm_cl_replay_stage_ptr: () => 0,
+      _wasm_cl_replay_stage_cap: () => 1024,
+      _wasm_cl_replay_commit_stage: () => 0,
+      _wasm_cl_cmd24_stage_ptr: () => 0,
+      _wasm_cl_replay_append_staged: () => 0,
+      _wasm_cl_apply_cmd24_staged: () => 0,
+      _wasm_cl_replay_set_armed: (armed) => {
+        m8ReplayArmed = armed ? 1 : 0;
+        sendCmd(CMD_REPLAY_CTRL, 8, 0, 0, m8ReplayArmed);
+      },
+      _wasm_cl_replay_is_armed: () => m8ReplayArmed,
+      _wasm_cl_replay_applied_count: () => m8ReplayApplied >>> 0,
+      _ws_replay_sync: (timeoutMs) => sendReplaySync(timeoutMs),
+      _ws_replay_load_entries: (entries, clearFirst = true, timeoutMs) => sendReplayLoadEntries(entries, clearFirst, timeoutMs),
+
 
       /* Buffer pointers & ring metadata */
       _wasm_get_pose_ptr: () => OFF_POSE,
@@ -471,6 +635,58 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
           if (resolveAck) {
             pendingProfileAcks.delete(reqSeq);
             resolveAck({ rc, errField });
+          }
+          return;
+        }
+      }
+      if (ab instanceof ArrayBuffer && ab.byteLength >= 96) {
+        const dvH = new DataView(ab);
+        if (dvH.getUint32(0, true) === HMRP_MAGIC) {
+          const u8H = new Uint8Array(ab);
+          const reqSeq = dvH.getUint32(8, true);
+          m8Div1d = dvH.getUint32(12, true) | 0;
+          m8CkptInterval = dvH.getUint32(16, true) >>> 0;
+          m8RecActive = dvH.getUint32(20, true) ? 1 : 0;
+          m8ReplayArmed = dvH.getUint32(24, true) ? 1 : 0;
+          m8ReplayApplied = dvH.getUint32(28, true) >>> 0;
+          const nCkpts = dvH.getUint32(32, true) >>> 0;
+          const nCmds = dvH.getUint32(36, true) >>> 0;
+          const expectedBytes = 96 + nCkpts * 56 + nCmds * 32;
+          if (expectedBytes <= ab.byteLength) {
+            m8LastLiveDigest = m8ParseDigest(dvH, u8H, 40);
+            const checkpoints = new Array(nCkpts);
+            let pos = 96;
+            for (let i = 0; i < nCkpts; i++) {
+              checkpoints[i] = m8ParseDigest(dvH, u8H, pos);
+              pos += 56;
+            }
+            const cmdLog = new Array(nCmds);
+            for (let i = 0; i < nCmds; i++) {
+              const tkLo = dvH.getUint32(pos, true);
+              const tkHi = dvH.getUint32(pos + 4, true);
+              cmdLog[i] = {
+                tick_u64: ((BigInt(tkHi >>> 0) << 32n) | BigInt(tkLo >>> 0)).toString(),
+                cmd_24B: m8BytesToHex(u8H, pos + 8, 24),
+              };
+              pos += 32;
+            }
+            m8LastCheckpoints = checkpoints;
+            m8LastCmdLog = cmdLog;
+            const syncPayload = {
+              div1d: m8Div1d,
+              ckptIntervalTicks: m8CkptInterval,
+              recActive: m8RecActive === 1,
+              replayArmed: m8ReplayArmed === 1,
+              replayApplied: m8ReplayApplied,
+              liveDigest: m8LastLiveDigest,
+              checkpoints,
+              cmdLog,
+            };
+            const resolveSync = pendingReplaySyncs.get(reqSeq);
+            if (resolveSync) {
+              pendingReplaySyncs.delete(reqSeq);
+              resolveSync(syncPayload);
+            }
           }
           return;
         }

@@ -148,6 +148,185 @@ static inline void sim_event_ring_clear(SimEventRing *r) {
     r->count = 0u;
 }
 
+/* ============================================================================
+ * Phase M8 — Deterministic State Digest, Checkpoint, Command-Log & Replay
+ * ============================================================================ */
+
+#define HMRP_MAGIC_U32        0x484D5250u /* Big-endian 'HMRP' protocol magic */
+#define SIM_CHECKPOINT_CAP    512u
+#define SIM_CMD_LOG_CAP       1024u
+#define SIM_REPLAY_CMD_CAP    1024u
+#define SIM_CMD24_BYTES       24u
+
+typedef enum {
+    SIM_CMD_CL_INIT          = 1,
+    SIM_CMD_CL_RESET         = 2,
+    SIM_CMD_CL_SCOPE_RESET   = 3,
+    SIM_CMD_CL_CONTROLS      = 4,
+    SIM_CMD_CL_SET_1D_EULER  = 5,
+    SIM_CMD_CL_SMOKE_DEMO    = 6,
+    SIM_CMD_SIM_INIT         = 7,
+    SIM_CMD_SIM_CONTROLS_A   = 8,
+    SIM_CMD_SIM_CONTROLS_B   = 9,
+    SIM_CMD_SIM_PHYS_MODE    = 10,
+    SIM_CMD_SET_ENG_FAULT    = 11,
+    SIM_CMD_SET_SENS_FAULT   = 12,
+    SIM_CMD_SET_ACT_FAULT    = 13,
+    SIM_CMD_SET_GND_CORR     = 14,
+    SIM_CMD_SWAP_PINS        = 15,
+    SIM_CMD_CLEAR_DTCS       = 16,
+    SIM_CMD_SIL_FAULT        = 17,
+    SIM_CMD_SET_PAUSED       = 18,
+    SIM_CMD_STEP_SINGLE      = 19,
+    SIM_CMD_SIM_RESET        = 20,
+    SIM_CMD_CL_SET_BALANCER  = 21,
+    SIM_CMD_CL_APPLY_PROFILE = 22,
+    SIM_CMD_CL_SET_1D_DIVIDER = 23,
+    SIM_CMD_CL_STEP_TICKS    = 24,
+    SIM_CMD_REPLAY_CTRL      = 25,
+    SIM_CMD_REPLAY_LOAD_ENTRIES = 26,
+    SIM_CMD_REPLAY_SYNC      = 27
+} SimCmdOpcode;
+
+typedef enum {
+    SIM_REPLAY_CTRL_NOP               = 0,
+    SIM_REPLAY_CTRL_REC_START         = 1,
+    SIM_REPLAY_CTRL_REC_STOP          = 2,
+    SIM_REPLAY_CTRL_REC_CLEAR         = 3,
+    SIM_REPLAY_CTRL_CKPT_SET_INTERVAL = 4,
+    SIM_REPLAY_CTRL_CKPT_CAPTURE_NOW  = 5,
+    SIM_REPLAY_CTRL_CKPT_CLEAR        = 6,
+    SIM_REPLAY_CTRL_QUEUE_CLEAR       = 7,
+    SIM_REPLAY_CTRL_QUEUE_ARM         = 8
+} SimReplayCtrlOp;
+
+typedef struct {
+    uint64_t tick_u64;
+    double   sim_time_s;
+    uint64_t fnv64;
+    uint8_t  sha256[32];
+} SimStateDigest;
+
+typedef SimStateDigest SimCheckpoint;
+
+typedef struct {
+    uint64_t tick_u64;
+    uint8_t  cmd_24B[SIM_CMD24_BYTES];
+} SimReplayCmd;
+
+typedef struct {
+    uint32_t      interval_ticks; /* 0 = disabled, >0 = capture every N ticks */
+    uint32_t      head;
+    uint32_t      tail;
+    uint32_t      count;
+    uint32_t      total_seq;
+    uint32_t      dropped;
+    SimCheckpoint items[SIM_CHECKPOINT_CAP];
+} SimCheckpointRing;
+
+typedef struct {
+    uint32_t     active;          /* 1 = recording pre-step commands          */
+    uint32_t     head;
+    uint32_t     tail;
+    uint32_t     count;
+    uint32_t     total_seq;
+    uint32_t     dropped;
+    SimReplayCmd items[SIM_CMD_LOG_CAP];
+} SimCmdLogRing;
+
+typedef struct {
+    uint32_t     armed;           /* 1 = inject queued cmds at matching tick  */
+    uint32_t     injecting;       /* 1 while applying replay cmd (reentrancy) */
+    uint32_t     count;           /* total loaded entries [0..CAP]            */
+    uint32_t     cursor;          /* next entry index to inject               */
+    uint64_t     applied;         /* count of cmds injected during run        */
+    SimReplayCmd items[SIM_REPLAY_CMD_CAP];
+} SimReplayQueue;
+
+CORE_STATIC_ASSERT(sizeof(SimStateDigest) == 56u, "SimStateDigest must be 56 bytes");
+CORE_STATIC_ASSERT(sizeof(SimReplayCmd) == 32u, "SimReplayCmd must be 32 bytes");
+CORE_STATIC_ASSERT(sizeof(SimCheckpointRing) % sizeof(double) == 0u, "SimCheckpointRing align");
+CORE_STATIC_ASSERT(sizeof(SimCmdLogRing) % sizeof(double) == 0u, "SimCmdLogRing align");
+CORE_STATIC_ASSERT(sizeof(SimReplayQueue) % sizeof(double) == 0u, "SimReplayQueue align");
+
+static inline void sim_ckpt_ring_init(SimCheckpointRing *r) {
+    if (!r) return;
+    memset(r, 0, sizeof(*r));
+}
+
+static inline void sim_ckpt_ring_clear(SimCheckpointRing *r) {
+    if (!r) return;
+    r->head  = 0u;
+    r->tail  = 0u;
+    r->count = 0u;
+}
+
+static inline void sim_ckpt_ring_push(SimCheckpointRing *r, const SimCheckpoint *c) {
+    if (!r || !c) return;
+    if (r->count >= SIM_CHECKPOINT_CAP) {
+        r->head  = (r->head + 1u) % SIM_CHECKPOINT_CAP;
+        r->count = SIM_CHECKPOINT_CAP - 1u;
+        r->dropped++;
+    }
+    r->items[r->tail] = *c;
+    r->tail = (r->tail + 1u) % SIM_CHECKPOINT_CAP;
+    r->count++;
+    r->total_seq++;
+}
+
+static inline uint32_t sim_ckpt_ring_copy_fifo(const SimCheckpointRing *r,
+                                               SimCheckpoint *out,
+                                               uint32_t max_out) {
+    uint32_t n;
+    uint32_t i;
+    if (!r || !out || max_out == 0u) return 0u;
+    n = (r->count < max_out) ? r->count : max_out;
+    for (i = 0u; i < n; i++) {
+        uint32_t idx = (r->head + i) % SIM_CHECKPOINT_CAP;
+        out[i] = r->items[idx];
+    }
+    return n;
+}
+
+static inline void sim_cmd_log_clear(SimCmdLogRing *r) {
+    if (!r) return;
+    r->head  = 0u;
+    r->tail  = 0u;
+    r->count = 0u;
+}
+
+static inline void sim_cmd_log_push(SimCmdLogRing *r,
+                                    uint64_t tick_u64,
+                                    const uint8_t cmd_24B[SIM_CMD24_BYTES]) {
+    SimReplayCmd entry;
+    if (!r || !cmd_24B) return;
+    entry.tick_u64 = tick_u64;
+    memcpy(entry.cmd_24B, cmd_24B, SIM_CMD24_BYTES);
+    if (r->count >= SIM_CMD_LOG_CAP) {
+        r->head  = (r->head + 1u) % SIM_CMD_LOG_CAP;
+        r->count = SIM_CMD_LOG_CAP - 1u;
+        r->dropped++;
+    }
+    r->items[r->tail] = entry;
+    r->tail = (r->tail + 1u) % SIM_CMD_LOG_CAP;
+    r->count++;
+    r->total_seq++;
+}
+
+static inline uint32_t sim_cmd_log_copy_fifo(const SimCmdLogRing *r,
+                                             SimReplayCmd *out,
+                                             uint32_t max_out) {
+    uint32_t n;
+    uint32_t i;
+    if (!r || !out || max_out == 0u) return 0u;
+    n = (r->count < max_out) ? r->count : max_out;
+    for (i = 0u; i < n; i++) {
+        uint32_t idx = (r->head + i) % SIM_CMD_LOG_CAP;
+        out[i] = r->items[idx];
+    }
+    return n;
+}
+
 #ifdef __cplusplus
 }
 #endif

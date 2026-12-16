@@ -25,6 +25,7 @@ void core_clock_init_default(MasterClock *clk) {
     clk->cfg.div_fast = 1U;       /* 50 us  */
     clk->cfg.div_med  = 20U;      /* 1.0 ms */
     clk->cfg.div_slow = 200U;     /* 10.0 ms */
+    clk->cfg.div_1d   = 2U;       /* 100 us (10 kHz 1D Euler default) */
 }
 
 void core_clock_reset(MasterClock *clk) {
@@ -33,7 +34,24 @@ void core_clock_reset(MasterClock *clk) {
     clk->cnt_fast = 0ULL;
     clk->cnt_med  = 0ULL;
     clk->cnt_slow = 0ULL;
+    clk->cnt_1d   = 0ULL;
     clk->time_s   = 0.0;
+}
+
+int core_clock_set_1d_divider(MasterClock *clk, uint32_t div_1d) {
+    if (!clk || div_1d < 1U || div_1d > 64U) return -1;
+    clk->cfg.div_1d = div_1d;
+    return 0;
+}
+
+int core_clock_set_cfg(MasterClock *clk, const MasterClockCfg *cfg) {
+    if (!clk || !cfg) return -1;
+    if (cfg->dt_ns == 0ULL || cfg->div_fast == 0U || cfg->div_med == 0U ||
+        cfg->div_slow == 0U || cfg->div_1d < 1U || cfg->div_1d > 64U) {
+        return -1;
+    }
+    clk->cfg = *cfg;
+    return 0;
 }
 
 void core_clock_step(MasterClock *clk, ClockTickFlags *flags) {
@@ -41,6 +59,7 @@ void core_clock_step(MasterClock *clk, ClockTickFlags *flags) {
     uint32_t df = (clk->cfg.div_fast > 0U) ? clk->cfg.div_fast : 1U;
     uint32_t dm = (clk->cfg.div_med  > 0U) ? clk->cfg.div_med  : 1U;
     uint32_t ds = (clk->cfg.div_slow > 0U) ? clk->cfg.div_slow : 1U;
+    uint32_t d1 = (clk->cfg.div_1d   > 0U) ? clk->cfg.div_1d   : 2U;
 
     clk->tick += 1ULL;
     double dt_base = (double)clk->cfg.dt_ns * 1.0e-9;
@@ -51,14 +70,17 @@ void core_clock_step(MasterClock *clk, ClockTickFlags *flags) {
     flags->dt_fast_s = dt_base * (double)df;
     flags->dt_med_s  = dt_base * (double)dm;
     flags->dt_slow_s = dt_base * (double)ds;
+    flags->dt_1d_s   = dt_base * (double)d1;
 
     flags->run_fast = ((clk->tick % (uint64_t)df) == 0ULL) ? 1 : 0;
     flags->run_med  = ((clk->tick % (uint64_t)dm) == 0ULL) ? 1 : 0;
     flags->run_slow = ((clk->tick % (uint64_t)ds) == 0ULL) ? 1 : 0;
+    flags->run_1d   = ((clk->tick % (uint64_t)d1) == 0ULL) ? 1 : 0;
 
     if (flags->run_fast) clk->cnt_fast++;
     if (flags->run_med)  clk->cnt_med++;
     if (flags->run_slow) clk->cnt_slow++;
+    if (flags->run_1d)   clk->cnt_1d++;
 }
 
 /* ============================================================================
