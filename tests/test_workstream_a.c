@@ -495,7 +495,12 @@ static int test_wa2_faults_and_dtcs(void)
 
     /* 12. CL_FAULT_HEAD_GASKET_BLOWN, CL_FAULT_PULLEY_DELAM, CL_FAULT_DPF_CLOGGED (P2002) */
     {
-        double pk_gk = 0.0, tw_delam = 0.0;
+        double pk_gk_ref = 0.0, pk_gk = 0.0, tw_delam = 0.0;
+        g_cl = g_si_base;
+        sim_cl_set_controls(&g_cl, 1, 0, 0.25, 0, 12.0, 0);
+        sim_cl_step_duration(&g_cl, 0.25);
+        step_stats(&g_cl, 0.25, &pk_gk_ref, NULL, NULL, NULL);
+
         g_cl = g_si_base;
         sim_cl_set_controls(&g_cl, 1, 0, 0.25, 0, 12.0, 0);
         double t_cool_pre = g_cl.cooling.T_eng_K;
@@ -503,7 +508,7 @@ static int test_wa2_faults_and_dtcs(void)
         sim_cl_step_duration(&g_cl, 0.25);
         step_stats(&g_cl, 0.25, &pk_gk, NULL, NULL, NULL);
         double gk_wht = g_cl.smoke.out.white_frac;
-        int gk_ok = (gk_wht > 0.01) && (pk_gk < si_ref_p0) &&
+        int gk_ok = (gk_wht > 0.01) && (pk_gk < pk_gk_ref) &&
                     (g_cl.cooling.T_eng_K > t_cool_pre);
 
         g_cl = g_si_base;

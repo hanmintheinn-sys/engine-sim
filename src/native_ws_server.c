@@ -162,6 +162,30 @@ extern const float  *wasm_get_prev_bm_state_ptr(void);
 extern uint32_t      wasm_get_event_count(void);
 extern const SimEvent *wasm_get_event_ptr(void);
 extern void          wasm_clear_events(void);
+extern int           wasm_cl_set_1d_divider(int div_1d);
+extern int           wasm_cl_get_1d_divider(void);
+extern int           wasm_cl_step_ticks(uint32_t n_ticks);
+extern int           wasm_cl_step_to_tick(uint32_t target_lo, uint32_t target_hi);
+extern void          wasm_cl_compute_digest(void);
+extern const uint8_t *wasm_cl_get_digest_ptr(void);
+extern void          wasm_cl_ckpt_set_interval(uint32_t interval_ticks);
+extern uint32_t      wasm_cl_ckpt_get_interval(void);
+extern void          wasm_cl_ckpt_capture_now(void);
+extern void          wasm_cl_ckpt_clear(void);
+extern uint32_t      wasm_cl_ckpt_drain_copy(void);
+extern const uint8_t *wasm_cl_ckpt_drain_ptr(void);
+extern void          wasm_cl_cmd_log_set_active(int active);
+extern int           wasm_cl_cmd_log_is_active(void);
+extern void          wasm_cl_cmd_log_clear(void);
+extern uint32_t      wasm_cl_cmd_log_drain_copy(void);
+extern const uint8_t *wasm_cl_cmd_log_drain_ptr(void);
+extern void          wasm_cl_replay_clear(void);
+extern uint8_t      *wasm_cl_cmd24_stage_ptr(void);
+extern int           wasm_cl_replay_append_staged(uint32_t tick_lo, uint32_t tick_hi);
+extern void          wasm_cl_replay_set_armed(int armed);
+extern int           wasm_cl_replay_is_armed(void);
+extern uint32_t      wasm_cl_replay_applied_count(void);
+
 
 #define SIM5_MAGIC          0x53494D35u
 #define SIM5_VERSION        2u
@@ -172,7 +196,7 @@ extern void          wasm_clear_events(void);
 #define MAX_SCOPE_DELTA     1024u
 #define MAX_AUDIO_DELTA     1024u
 #define WS_TX_BUF_CAP       131072u
-#define WS_RX_BUF_CAP       16384u
+#define WS_RX_BUF_CAP       65536u
 #define FILE_IO_BUF_CAP     16384u
 
 /* Control Opcodes (24-byte client -> server packet; CMD_CL_APPLY_PROFILE uses 24 + POD frame) */
@@ -198,7 +222,12 @@ enum {
     CMD_STEP_SINGLE      = 19,
     CMD_SIM_RESET        = 20,
     CMD_CL_SET_BALANCER  = 21,
-    CMD_CL_APPLY_PROFILE = 22
+    CMD_CL_APPLY_PROFILE = 22,
+    CMD_CL_SET_1D_DIVIDER = 23,
+    CMD_CL_STEP_TICKS = 24,
+    CMD_REPLAY_CTRL = 25,
+    CMD_REPLAY_LOAD_ENTRIES = 26,
+    CMD_REPLAY_SYNC = 27
 };
 
 /* Static server memory (zero malloc) */
@@ -757,6 +786,125 @@ static void sync_delta_cursors(void)
     g_last_scope_idx   = wasm_cl_get_scope_write_idx();
 }
 
+static void m8_put_u32_le(uint8_t *buf, size_t *off, uint32_t v)
+{
+    buf[(*off)++] = (uint8_t)(v & 0xFFu);
+    buf[(*off)++] = (uint8_t)((v >> 8) & 0xFFu);
+    buf[(*off)++] = (uint8_t)((v >> 16) & 0xFFu);
+    buf[(*off)++] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void m8_put_u64_le(uint8_t *buf, size_t *off, uint64_t v)
+{
+    m8_put_u32_le(buf, off, (uint32_t)(v & 0xFFFFFFFFULL));
+    m8_put_u32_le(buf, off, (uint32_t)((v >> 32) & 0xFFFFFFFFULL));
+}
+
+static void m8_put_f64_le(uint8_t *buf, size_t *off, double d)
+{
+    uint64_t u = 0ULL;
+    if (d == 0.0) d = 0.0;
+    memcpy(&u, &d, 8u);
+    m8_put_u64_le(buf, off, u);
+}
+
+static uint32_t m8_rd_u32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+static void m8_put_digest(uint8_t *buf, size_t *off, const SimStateDigest *d)
+{
+    m8_put_u64_le(buf, off, d->tick_u64);
+    m8_put_f64_le(buf, off, d->sim_time_s);
+    m8_put_u64_le(buf, off, d->fnv64);
+    memcpy(buf + *off, d->sha256, 32u);
+    *off += 32u;
+}
+
+static void ws_send_replay_sync(uint32_t req_seq)
+{
+    uint32_t n_ckpts, n_cmds, i;
+    const SimStateDigest *live_d;
+    const SimCheckpoint  *ckpts;
+    const SimReplayCmd   *cmds;
+    size_t off = 0u;
+    size_t total_bytes;
+
+    if (g_ws_fd < 0) return;
+
+    wasm_cl_compute_digest();
+    live_d  = (const SimStateDigest *)wasm_cl_get_digest_ptr();
+    n_ckpts = wasm_cl_ckpt_drain_copy();
+    ckpts   = (const SimCheckpoint *)wasm_cl_ckpt_drain_ptr();
+    n_cmds  = wasm_cl_cmd_log_drain_copy();
+    cmds    = (const SimReplayCmd *)wasm_cl_cmd_log_drain_ptr();
+
+    total_bytes = 96u + (size_t)n_ckpts * 56u + (size_t)n_cmds * 32u;
+    if (total_bytes > WS_TX_BUF_CAP) {
+        return;
+    }
+
+    m8_put_u32_le(g_ws_tx, &off, HMRP_MAGIC_U32);
+    m8_put_u32_le(g_ws_tx, &off, 1u);
+    m8_put_u32_le(g_ws_tx, &off, req_seq);
+    m8_put_u32_le(g_ws_tx, &off, (uint32_t)wasm_cl_get_1d_divider());
+    m8_put_u32_le(g_ws_tx, &off, wasm_cl_ckpt_get_interval());
+    m8_put_u32_le(g_ws_tx, &off, (uint32_t)wasm_cl_cmd_log_is_active());
+    m8_put_u32_le(g_ws_tx, &off, (uint32_t)wasm_cl_replay_is_armed());
+    m8_put_u32_le(g_ws_tx, &off, wasm_cl_replay_applied_count());
+    m8_put_u32_le(g_ws_tx, &off, n_ckpts);
+    m8_put_u32_le(g_ws_tx, &off, n_cmds);
+    m8_put_digest(g_ws_tx, &off, live_d);
+
+    for (i = 0u; i < n_ckpts; ++i) {
+        m8_put_digest(g_ws_tx, &off, &ckpts[i]);
+    }
+    for (i = 0u; i < n_cmds; ++i) {
+        m8_put_u64_le(g_ws_tx, &off, cmds[i].tick_u64);
+        memcpy(g_ws_tx + off, cmds[i].cmd_24B, SIM_CMD24_BYTES);
+        off += SIM_CMD24_BYTES;
+    }
+
+    if (off == total_bytes) {
+        (void)ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off);
+    }
+}
+
+static void handle_replay_load_frame(const uint8_t *payload, size_t plen)
+{
+    uint8_t  flags = 0u;
+    uint32_t req_seq = 0u;
+    uint32_t count = 0u;
+    uint32_t i;
+    uint8_t *cmd_dst = wasm_cl_cmd24_stage_ptr();
+
+    if (plen < 16u || !cmd_dst) {
+        return;
+    }
+    flags   = payload[1];
+    req_seq = m8_rd_u32_le(payload + 4u);
+    count   = m8_rd_u32_le(payload + 8u);
+    if ((flags & 1u) != 0u) {
+        wasm_cl_replay_clear();
+    }
+    if (count > SIM_REPLAY_CMD_CAP || 16u + (size_t)count * 32u > plen) {
+        ws_send_replay_sync(req_seq);
+        return;
+    }
+    for (i = 0u; i < count; ++i) {
+        const uint8_t *ent = payload + 16u + (size_t)i * 32u;
+        uint32_t t_lo = m8_rd_u32_le(ent + 0u);
+        uint32_t t_hi = m8_rd_u32_le(ent + 4u);
+        memcpy(cmd_dst, ent + 8u, SIM_CMD24_BYTES);
+        (void)wasm_cl_replay_append_staged(t_lo, t_hi);
+    }
+    ws_send_replay_sync(req_seq);
+}
+
 static void handle_cmd_24(const uint8_t pkt[24])
 {
     uint8_t  op   = pkt[0];
@@ -875,6 +1023,49 @@ static void handle_cmd_24(const uint8_t pkt[24])
             }
             (void)ws_stream_snapshot(1u);
             break;
+        case CMD_CL_SET_1D_DIVIDER:
+            (void)wasm_cl_set_1d_divider((int)(u32a > 0u ? u32a : (uint32_t)a));
+            (void)ws_stream_snapshot(0u);
+            break;
+        case CMD_CL_STEP_TICKS:
+            if (wasm_get_active_mode() == 1 && u32a > 0u) {
+                (void)wasm_cl_step_ticks(u32a);
+                (void)ws_stream_snapshot(u32a);
+            }
+            break;
+        case CMD_REPLAY_CTRL:
+            switch ((SimReplayCtrlOp)a) {
+                case SIM_REPLAY_CTRL_REC_START:
+                    wasm_cl_cmd_log_set_active(1);
+                    break;
+                case SIM_REPLAY_CTRL_REC_STOP:
+                    wasm_cl_cmd_log_set_active(0);
+                    break;
+                case SIM_REPLAY_CTRL_REC_CLEAR:
+                    wasm_cl_cmd_log_clear();
+                    break;
+                case SIM_REPLAY_CTRL_CKPT_SET_INTERVAL:
+                    wasm_cl_ckpt_set_interval(u32a);
+                    break;
+                case SIM_REPLAY_CTRL_CKPT_CAPTURE_NOW:
+                    wasm_cl_ckpt_capture_now();
+                    break;
+                case SIM_REPLAY_CTRL_CKPT_CLEAR:
+                    wasm_cl_ckpt_clear();
+                    break;
+                case SIM_REPLAY_CTRL_QUEUE_CLEAR:
+                    wasm_cl_replay_clear();
+                    break;
+                case SIM_REPLAY_CTRL_QUEUE_ARM:
+                    wasm_cl_replay_set_armed(u32a != 0u ? 1 : 0);
+                    break;
+                default:
+                    break;
+            }
+            break;
+        case CMD_REPLAY_SYNC:
+            ws_send_replay_sync(u32a);
+            break;
         default:
             break;
     }
@@ -982,6 +1173,8 @@ static void ws_on_readable(void)
         if (opcode == 0x02u) {
             if ((size_t)plen >= 24u && g_ws_rx[hdr] == (uint8_t)CMD_CL_APPLY_PROFILE) {
                 handle_profile_upload_frame(g_ws_rx + hdr, (size_t)plen);
+            } else if ((size_t)plen >= 16u && g_ws_rx[hdr] == (uint8_t)CMD_REPLAY_LOAD_ENTRIES) {
+                handle_replay_load_frame(g_ws_rx + hdr, (size_t)plen);
             } else {
                 size_t pos = 0u;
                 while (pos + 24u <= (size_t)plen) {

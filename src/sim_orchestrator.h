@@ -483,6 +483,11 @@ typedef struct {
     int32_t               has_active_profile;
     int32_t               _pad_prof0;
     EngineProfilePOD      active_profile;
+
+    /* Phase M8 Deterministic Checkpoints, Command Log & Replay Queue */
+    SimCheckpointRing     checkpoints;
+    SimCmdLogRing         cmd_log;
+    SimReplayQueue        replay_queue;
 } SimClosedLoop;
 
 CORE_STATIC_ASSERT(sizeof(SimClSocketBus) % sizeof(double) == 0, "SimClSocketBus stride");
@@ -516,5 +521,38 @@ void sim_cl_clear_dtcs(SimClosedLoop *cl);
 uint32_t sim_cl_event_count(const SimClosedLoop *cl);
 const SimEvent *sim_cl_event_get(const SimClosedLoop *cl, uint32_t idx);
 void sim_cl_event_clear(SimClosedLoop *cl);
+
+/* Phase M8 — Multi-Rate Divider, Canonical Digest, Checkpoints, Cmd Log & Replay */
+int      sim_cl_set_1d_divider(SimClosedLoop *cl, uint32_t div_1d);
+uint32_t sim_cl_get_1d_divider(const SimClosedLoop *cl);
+void     sim_cl_set_smoke_demo(SimClosedLoop *cl, int32_t demo_id);
+int      sim_cl_set_sil_sens_fault(SimClosedLoop *cl, int32_t sock_id, int32_t fault_flags);
+
+void     sim_cl_compute_digest(const SimClosedLoop *cl, SimStateDigest *out);
+void     sim_cl_digest_to_hex(const SimStateDigest *d, char out_hex[65]);
+
+void     sim_cl_ckpt_set_interval(SimClosedLoop *cl, uint32_t interval_ticks);
+uint32_t sim_cl_ckpt_get_interval(const SimClosedLoop *cl);
+void     sim_cl_ckpt_capture_now(SimClosedLoop *cl, SimCheckpoint *out);
+void     sim_cl_ckpt_clear(SimClosedLoop *cl);
+uint32_t sim_cl_ckpt_count(const SimClosedLoop *cl);
+uint32_t sim_cl_ckpt_copy_fifo(const SimClosedLoop *cl, SimCheckpoint *out, uint32_t max_out);
+
+void     sim_cl_cmd_log_set_active(SimClosedLoop *cl, int32_t active);
+int32_t  sim_cl_cmd_log_is_active(const SimClosedLoop *cl);
+void     sim_cl_cmd_log_clear(SimClosedLoop *cl);
+void     sim_cl_cmd_log_record(SimClosedLoop *cl, const uint8_t cmd_24B[SIM_CMD24_BYTES]);
+uint32_t sim_cl_cmd_log_count(const SimClosedLoop *cl);
+uint32_t sim_cl_cmd_log_copy_fifo(const SimClosedLoop *cl, SimReplayCmd *out, uint32_t max_out);
+
+void     sim_cl_replay_clear(SimClosedLoop *cl);
+int      sim_cl_replay_load(SimClosedLoop *cl, const SimReplayCmd *entries, uint32_t count);
+int      sim_cl_replay_append(SimClosedLoop *cl, uint64_t tick_u64, const uint8_t cmd_24B[SIM_CMD24_BYTES]);
+void     sim_cl_replay_set_armed(SimClosedLoop *cl, int32_t armed);
+int32_t  sim_cl_replay_is_armed(const SimClosedLoop *cl);
+
+int      sim_cl_apply_cmd24(SimClosedLoop *cl, const uint8_t cmd_24B[SIM_CMD24_BYTES], int32_t record_if_active);
+int      sim_cl_step_ticks(SimClosedLoop *cl, uint32_t n_ticks);
+int      sim_cl_step_to_tick(SimClosedLoop *cl, uint64_t target_tick);
 
 #endif /* SIM_ORCHESTRATOR_H */

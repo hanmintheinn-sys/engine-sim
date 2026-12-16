@@ -998,6 +998,25 @@
             <span class="glb-status" id="hud-glb-status">GLB: Procedural Only</span>
           </div>
           <div class="glb-mapper-panel" id="glb-mapper-panel" hidden></div>
+          <!-- M8 Telemetry Recorder & Deterministic Replay Bar (opt-in observer) -->
+          <div id="m8-replay-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--panel-alt);font-family:var(--mono);font-size:11px;">
+            <span style="color:var(--muted);font-weight:700;">M8 REC/REPLAY</span>
+            <button type="button" id="btn-m8-rec" title="Start/Stop deterministic command-log & telemetry recording">Rec</button>
+            <button type="button" id="btn-m8-csv" disabled title="Export recorded telemetry CSV">CSV</button>
+            <button type="button" id="btn-m8-export" disabled title="Export deterministic .hmreplay.json">.hmreplay</button>
+            <button type="button" id="btn-m8-load" title="Load .hmreplay.json for deterministic verification">Load</button>
+            <input type="file" id="m8-replay-file" accept=".json,.hmreplay.json" hidden />
+            <button type="button" id="btn-m8-play" disabled title="Play/Pause deterministic replay">Play</button>
+            <button type="button" id="btn-m8-verify" disabled title="Re-verify full replay SHA-256 checkpoints">Verify</button>
+            <input type="range" id="m8-scrub-range" min="0" max="1000" value="0" disabled style="width:96px;accent-color:#38bdf8;" title="Deterministic replay time scrub" />
+            <select id="sel-m8-div1d" title="1D Euler Gas-Dynamics Clock Divider" style="background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-family:var(--mono);font-size:11px;">
+              <option value="1">1D: 50us (div1)</option>
+              <option value="2" selected>1D: 100us (div2)</option>
+              <option value="4">1D: 200us (div4)</option>
+            </select>
+            <span id="m8-hash-badge" style="padding:2px 6px;border-radius:4px;border:1px solid var(--border);color:var(--muted);">IDLE</span>
+          </div>
+
           <div class="viewport-wrap" id="viewport-wrap">
             <canvas id="viewport-canvas"></canvas>
             <div class="viewport-hud">

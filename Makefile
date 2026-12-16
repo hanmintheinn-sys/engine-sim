@@ -3,7 +3,13 @@ CFLAGS  := -O2 -std=c99 -fno-fast-math -ffp-contract=off -fexcess-precision=stan
            -Wall -Wextra -Werror -Isrc -MMD -MP
 LDFLAGS := -lm
 
+
 BUILD_DIR := build
+DETM_DIR    := vendor/musl_libm
+DETM_SRCS   := $(wildcard $(DETM_DIR)/*.c)
+DETM_OBJS   := $(patsubst $(DETM_DIR)/%.c,$(BUILD_DIR)/detm/%.o,$(DETM_SRCS))
+DETM_LIB    := $(BUILD_DIR)/libdetm.a
+DETM_CFLAGS := -O2 -std=c99 -fno-fast-math -ffp-contract=off -fexcess-precision=standard -D_GNU_SOURCE -I$(DETM_DIR) -include $(DETM_DIR)/detm_pre.h
 
 EMCC         := emcc
 WASM_CFLAGS  := -O2 -std=c99 -fno-fast-math -ffp-contract=off -Wall -Wextra -Werror -Isrc
@@ -68,6 +74,7 @@ TEST_WSA_BIN := $(BUILD_DIR)/test_workstream_a
 TEST_BM_BIN := $(BUILD_DIR)/test_balance_mount
 TEST_M2_BIN := $(BUILD_DIR)/test_m2_engine_spec
 TEST_M3_BIN := $(BUILD_DIR)/test_m3_state_purity
+TEST_M8_BIN := $(BUILD_DIR)/test_m8_clock_replay
 SERVER_BIN  := $(BUILD_DIR)/engine_ws_server
 TEST_P_OBJ  := $(BUILD_DIR)/test_p_series.o
 TEST_T_OBJ  := $(BUILD_DIR)/test_t_series.o
@@ -81,9 +88,10 @@ TEST_WSA_OBJ := $(BUILD_DIR)/test_workstream_a.o
 TEST_BM_OBJ := $(BUILD_DIR)/test_balance_mount.o
 TEST_M2_OBJ := $(BUILD_DIR)/test_m2_engine_spec.o
 TEST_M3_OBJ := $(BUILD_DIR)/test_m3_state_purity.o
+TEST_M8_OBJ := $(BUILD_DIR)/test_m8_clock_replay.o
 BRIDGE_OBJ  := $(BUILD_DIR)/wasm_bridge.o
 SERVER_OBJ  := $(BUILD_DIR)/native_ws_server.o
-DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d) $(TEST_M2_OBJ:.o=.d) $(TEST_M3_OBJ:.o=.d) $(M1_UNIT_OBJS:.o=.d)
+DEPS        := $(CORE_OBJS:.o=.d) $(TEST_P_OBJ:.o=.d) $(TEST_T_OBJ:.o=.d) $(TEST_K_OBJ:.o=.d) $(TEST_E_OBJ:.o=.d) $(TEST_3A_OBJ:.o=.d) $(TEST_4A_OBJ:.o=.d) $(TEST_4B_OBJ:.o=.d) $(TEST_5C_OBJ:.o=.d) $(TEST_WSA_OBJ:.o=.d) $(TEST_BM_OBJ:.o=.d) $(TEST_M2_OBJ:.o=.d) $(TEST_M3_OBJ:.o=.d) $(TEST_M8_OBJ:.o=.d) $(M1_UNIT_OBJS:.o=.d)
 
 M1_UNIT_NAMES := \
 	test_actuator_4c \
@@ -117,9 +125,9 @@ M1_UNIT_OBJS := $(patsubst %,$(BUILD_DIR)/%.o,$(M1_UNIT_NAMES))
 M1_UNIT_BINS := $(patsubst %,$(BUILD_DIR)/%,$(M1_UNIT_NAMES))
 ACTUATOR_OBJ := $(BUILD_DIR)/actuator/actuator_core.o
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all test_m3_c test_m3 test_m3_all test_m4_m5 test_m5_all test_m6 test_factory test_m6_all test_m7 test_m7_all
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all test_m3_c test_m3 test_m3_all test_m4_m5 test_m5_all test_m6 test_factory test_m6_all test_m7 test_m7_all test_m8_c test_m8 test_m8_all
 
-all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN) $(TEST_M2_BIN) $(TEST_M3_BIN)
+all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN) $(TEST_M2_BIN) $(TEST_M3_BIN) $(TEST_M8_BIN)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -127,6 +135,13 @@ $(BUILD_DIR):
 $(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/detm/%.o: $(DETM_DIR)/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) $(DETM_CFLAGS) -c $< -o $@
+
+$(DETM_LIB): $(DETM_OBJS)
+	ar rcs $@ $^
 
 $(TEST_P_OBJ): tests/test_p_series.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -164,44 +179,50 @@ $(TEST_M2_OBJ): tests/test_m2_engine_spec.c | $(BUILD_DIR)
 $(TEST_M3_OBJ): tests/test_m3_state_purity.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(TEST_P_BIN): $(CORE_OBJS) $(TEST_P_OBJ)
+$(TEST_P_BIN): $(CORE_OBJS) $(TEST_P_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_T_BIN): $(CORE_OBJS) $(TEST_T_OBJ)
+$(TEST_T_BIN): $(CORE_OBJS) $(TEST_T_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_K_BIN): $(CORE_OBJS) $(TEST_K_OBJ)
+$(TEST_K_BIN): $(CORE_OBJS) $(TEST_K_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_E_BIN): $(CORE_OBJS) $(TEST_E_OBJ)
+$(TEST_E_BIN): $(CORE_OBJS) $(TEST_E_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_3A_BIN): $(CORE_OBJS) $(TEST_3A_OBJ)
+$(TEST_3A_BIN): $(CORE_OBJS) $(TEST_3A_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_4A_BIN): $(CORE_OBJS) $(TEST_4A_OBJ)
+$(TEST_4A_BIN): $(CORE_OBJS) $(TEST_4A_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_4B_BIN): $(CORE_OBJS) $(TEST_4B_OBJ)
+$(TEST_4B_BIN): $(CORE_OBJS) $(TEST_4B_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_5C_BIN): $(CORE_OBJS) $(TEST_5C_OBJ)
+$(TEST_5C_BIN): $(CORE_OBJS) $(TEST_5C_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_WSA_BIN): $(CORE_OBJS) $(TEST_WSA_OBJ)
+$(TEST_WSA_BIN): $(CORE_OBJS) $(TEST_WSA_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_BM_BIN): $(CORE_OBJS) $(TEST_BM_OBJ)
+$(TEST_BM_BIN): $(CORE_OBJS) $(TEST_BM_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_M2_BIN): $(CORE_OBJS) $(TEST_M2_OBJ)
+$(TEST_M2_BIN): $(CORE_OBJS) $(TEST_M2_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(TEST_M3_BIN): $(CORE_OBJS) $(TEST_M3_OBJ)
+$(TEST_M3_BIN): $(CORE_OBJS) $(TEST_M3_OBJ) $(DETM_LIB)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(TEST_M8_OBJ): tests/test_m8_clock_replay.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TEST_M8_BIN): $(CORE_OBJS) $(TEST_M8_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 
-$(SERVER_BIN): $(CORE_OBJS) $(BRIDGE_OBJ) $(SERVER_OBJ)
+$(SERVER_BIN): $(CORE_OBJS) $(BRIDGE_OBJ) $(SERVER_OBJ) $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 server: $(SERVER_BIN)
@@ -357,7 +378,7 @@ test_balance: test_balance_mount
 $(M1_UNIT_OBJS): $(BUILD_DIR)/%.o: tests/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(M1_UNIT_BINS): $(BUILD_DIR)/%: $(CORE_OBJS) $(BUILD_DIR)/%.o
+$(M1_UNIT_BINS): $(BUILD_DIR)/%: $(CORE_OBJS) $(BUILD_DIR)/%.o $(DETM_LIB)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 test_m1_units: $(M1_UNIT_BINS)
@@ -432,3 +453,16 @@ test_m7: wasm
 	node --expose-gc tests/test_render_zero_physics.mjs
 
 test_m7_all: test_m6_all test_m7
+
+test_m8_c: $(TEST_M8_BIN)
+	@if [ -x ./$(TEST_M8_BIN) ]; then \
+		./$(TEST_M8_BIN); \
+	else \
+		cp $(TEST_M8_BIN) /tmp/test_m8_clock_replay && chmod +x /tmp/test_m8_clock_replay && \
+		/tmp/test_m8_clock_replay; \
+	fi
+
+test_m8: test_m8_c server wasm
+	node tests/test_replay_determinism.mjs /tmp/engine_ws_server
+
+test_m8_all: test_m7_all test_m8

@@ -16,6 +16,29 @@ __attribute__((weak)) void sil_orchestrator_step(SimState *sim, double dt_fixed)
 }
 #endif
 
+static void cl_reset_m8_rings_post_zero(SimClosedLoop *cl)
+{
+    if (!cl || cl->replay_queue.injecting) {
+        return;
+    }
+    if (cl->checkpoints.interval_ticks == 0u) {
+        memset(&cl->checkpoints, 0, sizeof(cl->checkpoints));
+    } else {
+        uint32_t saved_iv = cl->checkpoints.interval_ticks;
+        memset(&cl->checkpoints, 0, sizeof(cl->checkpoints));
+        cl->checkpoints.interval_ticks = saved_iv;
+    }
+    if (!cl->cmd_log.active) {
+        memset(&cl->cmd_log, 0, sizeof(cl->cmd_log));
+    }
+    if (cl->replay_queue.armed) {
+        cl->replay_queue.cursor  = 0u;
+        cl->replay_queue.applied = 0ULL;
+    } else {
+        memset(&cl->replay_queue, 0, sizeof(cl->replay_queue));
+    }
+}
+
 typedef struct {
     const SimState *sim;
 } CoupledPressureCtx;
@@ -2974,6 +2997,7 @@ int sim_cl_apply_profile_ex(SimClosedLoop *cl, const EngineProfilePOD *pod, uint
         cl->active_profile = *pod;
     }
     cl->has_active_profile = 1;
+    cl_reset_m8_rings_post_zero(cl);
 
     cl->layout          = (EngineLayout)pod->layout_type;
     cl->eng_type        = is_diesel ? ECUC_ENG_CI_DIESEL : ECUC_ENG_SI_GASOLINE;
@@ -3290,7 +3314,8 @@ int sim_cl_init(SimClosedLoop *cl, EngineLayout layout, EcuCtrlEngineType eng_ty
     if (layout < LAYOUT_1CYL || layout > LAYOUT_V8) {
         return (int)SIM_ERR_CONFIG;
     }
-    memset(cl, 0, sizeof(*cl));
+    memset(cl, 0, offsetof(SimClosedLoop, checkpoints));
+    cl_reset_m8_rings_post_zero(cl);
     cl->layout          = layout;
     cl->eng_type        = eng_type;
     cl->T_init_K        = (T_init_K > 220.0) ? T_init_K : 358.15;
@@ -3324,7 +3349,8 @@ void sim_cl_reset(SimClosedLoop *cl, uint64_t seed)
     en_1d     = cl->initialized ? cl->enable_1d_euler : 1;
     is_diesel = (eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
 
-    memset(cl, 0, sizeof(*cl));
+    memset(cl, 0, offsetof(SimClosedLoop, checkpoints));
+    cl_reset_m8_rings_post_zero(cl);
     cl->layout          = layout;
     cl->eng_type        = eng_type;
     cl->T_init_K        = T0;
@@ -3597,6 +3623,24 @@ int sim_cl_step_tick(SimClosedLoop *cl)
         return (int)SIM_ERR_CONFIG;
     }
 
+    if (cl->replay_queue.armed && !cl->replay_queue.injecting) {
+        cl->replay_queue.injecting = 1u;
+        while (cl->replay_queue.cursor < cl->replay_queue.count) {
+            const SimReplayCmd *rc = &cl->replay_queue.items[cl->replay_queue.cursor];
+            if (rc->tick_u64 < cl->clk.tick) {
+                cl->replay_queue.cursor++;
+                continue;
+            }
+            if (rc->tick_u64 > cl->clk.tick) {
+                break;
+            }
+            cl->replay_queue.cursor++;
+            cl->replay_queue.applied++;
+            (void)sim_cl_apply_cmd24(cl, rc->cmd_24B, 0);
+        }
+        cl->replay_queue.injecting = 0u;
+    }
+
     cl->tick_prev_u64 = cl->tick_curr_u64;
     cl->t_prev_s      = cl->t_curr_s;
     memcpy(cl->pose_prev, cl->pose, sizeof(cl->pose_prev));
@@ -3608,8 +3652,8 @@ int sim_cl_step_tick(SimClosedLoop *cl)
     if (cl->clk_flags.run_fast) {
         cl_step_fast(cl, cl->clk_flags.dt_fast_s);
     }
-    if (cl->enable_1d_euler && (cl->clk.tick % 2ULL) == 0ULL) {
-        cl_step_1d_runners(cl, 2.0 * cl->clk_flags.dt_fast_s);
+    if (cl->enable_1d_euler && cl->clk_flags.run_1d) {
+        cl_step_1d_runners(cl, cl->clk_flags.dt_1d_s);
     }
     if (cl->clk_flags.run_med) {
         cl_step_med(cl, cl->clk_flags.dt_med_s);
@@ -3630,6 +3674,13 @@ int sim_cl_step_tick(SimClosedLoop *cl)
         (cl->flags & SIM_ERR_NAN)) {
         cl->flags |= SIM_ERR_NAN;
         return -1;
+    }
+
+    if (cl->checkpoints.interval_ticks > 0u &&
+        (cl->clk.tick % (uint64_t)cl->checkpoints.interval_ticks) == 0ULL) {
+        SimCheckpoint ckpt;
+        sim_cl_compute_digest(cl, &ckpt);
+        sim_ckpt_ring_push(&cl->checkpoints, &ckpt);
     }
     return 0;
 }
@@ -3923,4 +3974,832 @@ void sim_cl_event_clear(SimClosedLoop *cl)
 {
     if (!cl) return;
     sim_event_ring_clear(&cl->events);
+}
+
+/* ============================================================================
+ * Phase M8 — Multi-Rate Divider, Canonical State Digest, Checkpoints & Replay
+ * ============================================================================ */
+
+int sim_cl_set_1d_divider(SimClosedLoop *cl, uint32_t div_1d)
+{
+    if (!cl) return -1;
+    return core_clock_set_1d_divider(&cl->clk, div_1d);
+}
+
+uint32_t sim_cl_get_1d_divider(const SimClosedLoop *cl)
+{
+    if (!cl) return 2u;
+    return (cl->clk.cfg.div_1d > 0u) ? cl->clk.cfg.div_1d : 2u;
+}
+
+void sim_cl_set_smoke_demo(SimClosedLoop *cl, int32_t demo_id)
+{
+    int is_diesel, k;
+    if (!cl || !cl->initialized) {
+        return;
+    }
+    is_diesel = (cl->eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
+
+    cl->ecu_ctrl.cfg.afr_stoich          = is_diesel ? 14.5 : 14.7;
+    cl->ecu_ctrl.ltft                    = 0.0;
+    cl->ecu_ctrl.stft_i                  = 0.0;
+    cl->exh.cfg.fault_o2_open            = 0;
+    cl->exh.cfg.fault_wg_stuck_open      = 0;
+    cl->intake.cfg.filter_clog_frac      = 0.0;
+    cl->smoke.cfg.fault_dpf_removed      = 0;
+    cl->smoke.cfg.lambda_soot_onset      = is_diesel ? 1.15 : 0.92;
+    cl->smoke.cfg.k_soot_yield           = is_diesel ? 0.045 : 0.025;
+    cl->smoke.cfg.sigma_blue_m2_kg       = 3200.0;
+    cl->block_head.cfg.fault_gasket_blown = 0;
+    for (k = 0; k < cl->crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+        cl->piston_ring[k].cfg.fault_ring_stuck = 0;
+        cl->piston_ring[k].cfg.ring_wear_frac   = 0.0;
+    }
+
+    if (demo_id == 1) {
+        cl->ecu_ctrl.cfg.afr_stoich     = 8.5;
+        cl->exh.cfg.fault_o2_open       = 1;
+        cl->exh.cfg.fault_wg_stuck_open = 1;
+        cl->smoke.cfg.fault_dpf_removed = 1;
+        cl->smoke.cfg.k_soot_yield      = is_diesel ? 0.085 : 0.075;
+        if (is_diesel) {
+            cl->smoke.cfg.lambda_soot_onset = 4.20;
+        }
+    } else if (demo_id == 2) {
+        for (k = 0; k < cl->crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
+            cl->piston_ring[k].cfg.fault_ring_stuck = 1;
+            cl->piston_ring[k].cfg.ring_wear_frac   = 1.0;
+        }
+        cl->smoke.cfg.sigma_blue_m2_kg = 28000.0;
+    } else if (demo_id == 3) {
+        sim_cl_set_engine_fault(cl, CL_FAULT_HEAD_GASKET_BLOWN, 1.0);
+    }
+}
+
+int sim_cl_set_sil_sens_fault(SimClosedLoop *cl, int32_t sock_id, int32_t fault_flags)
+{
+    static const HarnessSensPin k_sock_pin[HARNESS_SENS_COUNT] = {
+        HPIN_CKP, HPIN_CMP, HPIN_MAP, HPIN_CLT,
+        HPIN_RAIL_P, HPIN_O2, HPIN_TPS1, HPIN_TPS2,
+        HPIN_IAT, HPIN_KNOCK, HPIN_VBATT, HPIN_OIL_P,
+        HPIN_BOOST_P, HPIN_APP1, HPIN_APP2, HPIN_DPF_DP
+    };
+    WireFaultType wf = WIRE_FAULT_NONE;
+    if (!cl || !cl->initialized || sock_id < 0 || sock_id >= HARNESS_SENS_COUNT) {
+        return -1;
+    }
+    if (fault_flags == 1)      wf = WIRE_FAULT_OPEN;
+    else if (fault_flags == 2) wf = WIRE_FAULT_SHORT_GND;
+    else if (fault_flags == 4) wf = WIRE_FAULT_SHORT_VBATT;
+    else if (fault_flags == 3) wf = WIRE_FAULT_SHORT_VBATT;
+    sim_cl_set_harness_sens_fault(cl, k_sock_pin[sock_id], wf);
+    return 0;
+}
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t bitlen;
+    uint8_t  buf[64];
+    uint32_t buflen;
+} ClSha256Ctx;
+
+static uint32_t cl_rotr32(uint32_t x, uint32_t n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+static void cl_sha256_transform(ClSha256Ctx *ctx, const uint8_t block[64])
+{
+    static const uint32_t K[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t w[64];
+    uint32_t a, b, c, d, e, f, g, h;
+    uint32_t i;
+
+    for (i = 0u; i < 16u; ++i) {
+        w[i] = ((uint32_t)block[i * 4u + 0u] << 24) |
+               ((uint32_t)block[i * 4u + 1u] << 16) |
+               ((uint32_t)block[i * 4u + 2u] << 8)  |
+               ((uint32_t)block[i * 4u + 3u]);
+    }
+    for (i = 16u; i < 64u; ++i) {
+        uint32_t s0 = cl_rotr32(w[i - 15u], 7u) ^ cl_rotr32(w[i - 15u], 18u) ^ (w[i - 15u] >> 3);
+        uint32_t s1 = cl_rotr32(w[i - 2u], 17u) ^ cl_rotr32(w[i - 2u], 19u) ^ (w[i - 2u] >> 10);
+        w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+    }
+
+    a = ctx->state[0]; b = ctx->state[1]; c = ctx->state[2]; d = ctx->state[3];
+    e = ctx->state[4]; f = ctx->state[5]; g = ctx->state[6]; h = ctx->state[7];
+
+    for (i = 0u; i < 64u; ++i) {
+        uint32_t S1 = cl_rotr32(e, 6u) ^ cl_rotr32(e, 11u) ^ cl_rotr32(e, 25u);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + K[i] + w[i];
+        uint32_t S0 = cl_rotr32(a, 2u) ^ cl_rotr32(a, 13u) ^ cl_rotr32(a, 22u);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+
+    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
+    ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
+}
+
+static void cl_sha256_init(ClSha256Ctx *ctx)
+{
+    ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
+    ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
+    ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
+    ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
+    ctx->bitlen   = 0ULL;
+    ctx->buflen   = 0u;
+    memset(ctx->buf, 0, sizeof(ctx->buf));
+}
+
+static void cl_sha256_update(ClSha256Ctx *ctx, const uint8_t *data, uint32_t len)
+{
+    uint32_t i;
+    for (i = 0u; i < len; ++i) {
+        ctx->buf[ctx->buflen++] = data[i];
+        if (ctx->buflen == 64u) {
+            cl_sha256_transform(ctx, ctx->buf);
+            ctx->bitlen += 512ULL;
+            ctx->buflen  = 0u;
+        }
+    }
+}
+
+static void cl_sha256_final(ClSha256Ctx *ctx, uint8_t out_hash[32])
+{
+    uint64_t total_bits = ctx->bitlen + ((uint64_t)ctx->buflen * 8ULL);
+    uint32_t i = ctx->buflen;
+
+    if (i < 56u) {
+        ctx->buf[i++] = 0x80u;
+        while (i < 56u) ctx->buf[i++] = 0x00u;
+    } else {
+        ctx->buf[i++] = 0x80u;
+        while (i < 64u) ctx->buf[i++] = 0x00u;
+        cl_sha256_transform(ctx, ctx->buf);
+        memset(ctx->buf, 0, 56u);
+    }
+
+    ctx->buf[56] = (uint8_t)(total_bits >> 56);
+    ctx->buf[57] = (uint8_t)(total_bits >> 48);
+    ctx->buf[58] = (uint8_t)(total_bits >> 40);
+    ctx->buf[59] = (uint8_t)(total_bits >> 32);
+    ctx->buf[60] = (uint8_t)(total_bits >> 24);
+    ctx->buf[61] = (uint8_t)(total_bits >> 16);
+    ctx->buf[62] = (uint8_t)(total_bits >> 8);
+    ctx->buf[63] = (uint8_t)(total_bits);
+    cl_sha256_transform(ctx, ctx->buf);
+
+    for (i = 0u; i < 8u; ++i) {
+        out_hash[i * 4u + 0u] = (uint8_t)(ctx->state[i] >> 24);
+        out_hash[i * 4u + 1u] = (uint8_t)(ctx->state[i] >> 16);
+        out_hash[i * 4u + 2u] = (uint8_t)(ctx->state[i] >> 8);
+        out_hash[i * 4u + 3u] = (uint8_t)(ctx->state[i]);
+    }
+}
+
+typedef struct {
+    uint64_t    fnv64;
+    ClSha256Ctx sha;
+} ClDigestCtx;
+
+static void dg_init(ClDigestCtx *d)
+{
+    d->fnv64 = 0xcbf29ce484222325ULL;
+    cl_sha256_init(&d->sha);
+}
+
+static void dg_feed_bytes(ClDigestCtx *d, const uint8_t *p, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        d->fnv64 ^= (uint64_t)p[i];
+        d->fnv64 *= 0x100000001b3ULL;
+    }
+    cl_sha256_update(&d->sha, p, n);
+}
+
+static void dg_feed_u32(ClDigestCtx *d, uint32_t v)
+{
+    uint8_t b[4];
+    b[0] = (uint8_t)(v);
+    b[1] = (uint8_t)(v >> 8);
+    b[2] = (uint8_t)(v >> 16);
+    b[3] = (uint8_t)(v >> 24);
+    dg_feed_bytes(d, b, 4u);
+}
+
+static void dg_feed_i32(ClDigestCtx *d, int32_t v)
+{
+    dg_feed_u32(d, (uint32_t)v);
+}
+
+static void dg_feed_u64(ClDigestCtx *d, uint64_t v)
+{
+    uint8_t b[8];
+    b[0] = (uint8_t)(v);
+    b[1] = (uint8_t)(v >> 8);
+    b[2] = (uint8_t)(v >> 16);
+    b[3] = (uint8_t)(v >> 24);
+    b[4] = (uint8_t)(v >> 32);
+    b[5] = (uint8_t)(v >> 40);
+    b[6] = (uint8_t)(v >> 48);
+    b[7] = (uint8_t)(v >> 56);
+    dg_feed_bytes(d, b, 8u);
+}
+
+static void dg_feed_f64(ClDigestCtx *d, double v)
+{
+    double norm = (v == 0.0) ? 0.0 : v;
+    uint64_t bits = 0ULL;
+    memcpy(&bits, &norm, sizeof(bits));
+    dg_feed_u64(d, bits);
+}
+
+static void dg_feed_pipe1d(ClDigestCtx *d, const Pipe1D *p)
+{
+    int i;
+    int nc = p->n_cells;
+    if (nc < 0) nc = 0;
+    if (nc > PIPE_MAX_CELLS) nc = PIPE_MAX_CELLS;
+    dg_feed_i32(d, (int32_t)nc);
+    dg_feed_f64(d, p->mass);
+    dg_feed_f64(d, p->energy);
+    dg_feed_f64(d, p->momentum);
+    dg_feed_f64(d, p->mdot_lo);
+    dg_feed_f64(d, p->mdot_hi);
+    for (i = 0; i < nc; ++i) {
+        int base = (i + GHOST) * STRIDE_U;
+        dg_feed_f64(d, p->U[base + 0]);
+        dg_feed_f64(d, p->U[base + 1]);
+        dg_feed_f64(d, p->U[base + 2]);
+    }
+}
+
+void sim_cl_compute_digest(const SimClosedLoop *cl, SimStateDigest *out)
+{
+    static const uint8_t k_tag[8] = { 'H', 'M', 'S', 'M', '8', 'D', '0', '1' };
+    ClDigestCtx d;
+    int32_t n_cyl;
+    int32_t k;
+
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    if (!cl || !cl->initialized) return;
+
+    dg_init(&d);
+    dg_feed_bytes(&d, k_tag, 8u);
+
+    /* MasterClock & Mode */
+    dg_feed_u64(&d, cl->clk.tick);
+    dg_feed_u64(&d, cl->clk.cfg.dt_ns);
+    dg_feed_u32(&d, cl->clk.cfg.div_fast);
+    dg_feed_u32(&d, cl->clk.cfg.div_med);
+    dg_feed_u32(&d, cl->clk.cfg.div_slow);
+    dg_feed_u32(&d, cl->clk.cfg.div_1d);
+    dg_feed_u64(&d, cl->clk.cnt_fast);
+    dg_feed_u64(&d, cl->clk.cnt_med);
+    dg_feed_u64(&d, cl->clk.cnt_slow);
+    dg_feed_u64(&d, cl->clk.cnt_1d);
+    dg_feed_f64(&d, cl->clk.time_s);
+
+    n_cyl = (int32_t)cl->crank_cfg.n_cyl;
+    if (n_cyl < 0) n_cyl = 0;
+    if (n_cyl > KIN_MAX_CYL) n_cyl = KIN_MAX_CYL;
+
+    dg_feed_i32(&d, (int32_t)cl->layout);
+    dg_feed_i32(&d, (int32_t)cl->eng_type);
+    dg_feed_i32(&d, cl->enable_1d_euler);
+    dg_feed_u32(&d, cl->flags);
+    dg_feed_i32(&d, n_cyl);
+    dg_feed_i32(&d, cl->bal_mount_cfg.bal.enabled);
+
+    /* Controls */
+    dg_feed_i32(&d, cl->ctrl_key_run);
+    dg_feed_i32(&d, cl->ctrl_key_crank);
+    dg_feed_i32(&d, cl->ctrl_ac_clutch_cmd);
+    dg_feed_i32(&d, cl->ctrl_clutch_engaged);
+    dg_feed_f64(&d, cl->ctrl_pedal);
+    dg_feed_f64(&d, cl->ctrl_dyno_torque_Nm);
+    dg_feed_f64(&d, cl->ctrl_dyno_omega_tgt_rads);
+    dg_feed_f64(&d, cl->ctrl_wind_head_ms);
+
+    /* Crank state */
+    dg_feed_f64(&d, cl->crank.theta);
+    dg_feed_f64(&d, cl->crank.omega);
+    dg_feed_f64(&d, cl->crank.alpha);
+    dg_feed_f64(&d, cl->crank.J_eff);
+    dg_feed_f64(&d, cl->crank.dJ_dth);
+    dg_feed_f64(&d, cl->crank.tau_gas_total);
+    dg_feed_f64(&d, cl->crank.tau_inertia_total);
+    dg_feed_f64(&d, cl->crank.tau_fric);
+    dg_feed_f64(&d, cl->crank.tau_acc);
+    dg_feed_f64(&d, cl->crank.tau_load);
+    dg_feed_f64(&d, cl->crank.tau_starter);
+    dg_feed_f64(&d, cl->crank.t_wall);
+    dg_feed_f64(&d, cl->crank.t_comp);
+    dg_feed_f64(&d, cl->crank.t_sim);
+    dg_feed_i32(&d, (int32_t)cl->crank.starter_engaged);
+    dg_feed_u32(&d, (uint32_t)cl->crank.flags);
+
+    /* Per-cylinder kinematic, thermodynamic, injection & 1D runner channels */
+    for (k = 0; k < n_cyl; ++k) {
+        const PoseFrame *pf = &cl->pose[k];
+        const CombustionState *cb = &cl->comb[k];
+        dg_feed_f64(&d, pf->theta_crank);
+        dg_feed_f64(&d, pf->y_piston);
+        dg_feed_f64(&d, pf->phi_conrod);
+        dg_feed_f64(&d, pf->lift_in);
+        dg_feed_f64(&d, pf->lift_ex);
+        dg_feed_f64(&d, pf->p_cyl);
+        dg_feed_f64(&d, pf->F_pin_x);
+        dg_feed_f64(&d, pf->F_pin_y);
+
+        dg_feed_f64(&d, cb->m_air_kg);
+        dg_feed_f64(&d, cb->m_fuel_unburned_kg);
+        dg_feed_f64(&d, cb->m_burned_kg);
+        dg_feed_f64(&d, cb->T_cyl_K);
+        dg_feed_f64(&d, cb->p_cyl_pa);
+        dg_feed_f64(&d, cb->prev_theta_deg);
+        dg_feed_f64(&d, cb->m_air_cycle_kg);
+        dg_feed_f64(&d, cb->m_fuel_cycle_kg);
+        dg_feed_f64(&d, cb->x_res_trapped);
+        dg_feed_f64(&d, cb->lambda_cycle);
+        dg_feed_f64(&d, cb->knock_integral);
+        dg_feed_f64(&d, cb->knock_intensity);
+        dg_feed_f64(&d, cb->work_cycle_J);
+        dg_feed_f64(&d, cb->last_imep_pa);
+        dg_feed_i32(&d, cb->ivc_latched);
+        dg_feed_i32(&d, cb->comb_active);
+        dg_feed_i32(&d, cb->comb_done);
+        dg_feed_i32(&d, cb->knock_latched);
+        dg_feed_i32(&d, cb->ci_ignited);
+
+        dg_feed_f64(&d, cl->sock_next.p_port_in_pa[k]);
+        dg_feed_f64(&d, cl->sock_next.T_port_in_K[k]);
+        dg_feed_f64(&d, cl->sock_next.p_port_ex_pa[k]);
+        dg_feed_f64(&d, cl->sock_next.T_port_ex_K[k]);
+        dg_feed_f64(&d, cl->sock_next.mdot_fuel_cmd_inst_kgs[k]);
+        dg_feed_f64(&d, cl->sock_next.inj_needle_open[k]);
+        dg_feed_f64(&d, cl->sock_next.inj_current_A[k]);
+        dg_feed_i32(&d, cl->sock_next.dwell_cmd[k]);
+        dg_feed_i32(&d, cl->sock_next.inj_cmd[k]);
+
+        if (cl->enable_1d_euler) {
+            dg_feed_pipe1d(&d, &cl->pipe_in[k]);
+            dg_feed_pipe1d(&d, &cl->pipe_ex[k]);
+        }
+    }
+
+    /* 6-DOF BalanceMountState */
+    dg_feed_f64(&d, cl->bal_mount.theta_bal_L);
+    dg_feed_f64(&d, cl->bal_mount.theta_bal_R);
+    dg_feed_f64(&d, cl->bal_mount.tau_bal_drag_Nm);
+    dg_feed_f64(&d, cl->bal_mount.F_bal_x);
+    dg_feed_f64(&d, cl->bal_mount.F_bal_y);
+    dg_feed_f64(&d, cl->bal_mount.M_bal_x);
+    dg_feed_f64(&d, cl->bal_mount.M_bal_y);
+    dg_feed_f64(&d, cl->bal_mount.M_bal_z);
+    dg_feed_f64(&d, cl->bal_mount.F_raw_x);
+    dg_feed_f64(&d, cl->bal_mount.F_raw_y);
+    dg_feed_f64(&d, cl->bal_mount.F_net_x);
+    dg_feed_f64(&d, cl->bal_mount.F_net_y);
+    dg_feed_f64(&d, cl->bal_mount.M_raw_x);
+    dg_feed_f64(&d, cl->bal_mount.M_raw_y);
+    dg_feed_f64(&d, cl->bal_mount.M_net_x);
+    dg_feed_f64(&d, cl->bal_mount.M_net_y);
+    dg_feed_f64(&d, cl->bal_mount.M_net_z);
+    dg_feed_f64(&d, cl->bal_mount.cg_x);
+    dg_feed_f64(&d, cl->bal_mount.cg_y);
+    dg_feed_f64(&d, cl->bal_mount.cg_z);
+    dg_feed_f64(&d, cl->bal_mount.dcg_x);
+    dg_feed_f64(&d, cl->bal_mount.dcg_y);
+    dg_feed_f64(&d, cl->bal_mount.dcg_z);
+    dg_feed_f64(&d, cl->bal_mount.disp_x);
+    dg_feed_f64(&d, cl->bal_mount.disp_y);
+    dg_feed_f64(&d, cl->bal_mount.disp_z);
+    dg_feed_f64(&d, cl->bal_mount.vel_x);
+    dg_feed_f64(&d, cl->bal_mount.vel_y);
+    dg_feed_f64(&d, cl->bal_mount.vel_z);
+    dg_feed_f64(&d, cl->bal_mount.roll_z);
+    dg_feed_f64(&d, cl->bal_mount.pitch_x);
+    dg_feed_f64(&d, cl->bal_mount.yaw_y);
+    dg_feed_f64(&d, cl->bal_mount.w_roll);
+    dg_feed_f64(&d, cl->bal_mount.w_pitch);
+    dg_feed_f64(&d, cl->bal_mount.w_yaw);
+    dg_feed_f64(&d, cl->bal_mount.acc_x);
+    dg_feed_f64(&d, cl->bal_mount.acc_y);
+    dg_feed_f64(&d, cl->bal_mount.acc_z);
+    dg_feed_f64(&d, cl->bal_mount.vib_rms_ms2);
+    dg_feed_f64(&d, cl->bal_mount.vib_rms_sq_ema);
+
+    /* Thermo-Fluid & Electrical Socket Bus */
+    dg_feed_f64(&d, cl->sock_next.env_out.p_amb_pa);
+    dg_feed_f64(&d, cl->sock_next.env_out.T_amb_K);
+    dg_feed_f64(&d, cl->sock_next.env_out.tau_load_Nm);
+    dg_feed_f64(&d, cl->sock_next.env_out.v_veh_ms);
+    dg_feed_f64(&d, cl->sock_next.v_bus_V);
+    dg_feed_f64(&d, cl->sock_next.v_vr_ckp_V);
+    dg_feed_f64(&d, cl->sock_next.v_hall_cmp_V);
+    dg_feed_f64(&d, cl->sock_next.v_knock_piezo_V);
+    dg_feed_i32(&d, cl->sock_next.ckp_dig);
+    dg_feed_i32(&d, cl->sock_next.cmp_dig);
+    dg_feed_f64(&d, cl->sock_next.intake_out.p_man_pa);
+    dg_feed_f64(&d, cl->sock_next.intake_out.throt_angle_deg);
+    dg_feed_f64(&d, cl->sock_next.intake_out.mdot_throt_kgs);
+    dg_feed_f64(&d, cl->sock_next.intake_out.mdot_maf_kgs);
+    dg_feed_f64(&d, cl->sock_next.fuel_out.p_rail_pa);
+    dg_feed_f64(&d, cl->sock_next.fuel_out.mdot_inj_kgs);
+    dg_feed_f64(&d, cl->sock_next.exh_out.p_exh_man_pa);
+    dg_feed_f64(&d, cl->sock_next.exh_out.p_boost_pa);
+    dg_feed_f64(&d, cl->sock_next.exh_out.omega_turbo_rads);
+    dg_feed_f64(&d, cl->sock_next.cool_T_eng_K);
+    dg_feed_f64(&d, cl->sock_next.bh_out.T_head_K);
+    dg_feed_f64(&d, cl->sock_next.bh_out.T_block_K);
+    dg_feed_f64(&d, cl->sock_next.oil_T_K);
+    dg_feed_f64(&d, cl->sock_next.oil_p_gallery_pa);
+    dg_feed_f64(&d, cl->sock_next.smoke_out.opacity_pct);
+    dg_feed_f64(&d, cl->sock_next.comb_lambda_avg);
+
+    /* ECU Sync, Control, Fault & DTC State */
+    dg_feed_i32(&d, (int32_t)cl->ecu_fnd.sync.mode);
+    dg_feed_i32(&d, cl->ecu_fnd.sync.tooth_idx);
+    dg_feed_i32(&d, cl->ecu_fnd.sync.cycle_half);
+    dg_feed_i32(&d, cl->ecu_fnd.sync.prev_ckp_level);
+    dg_feed_f64(&d, cl->ecu_fnd.sync.omega_crank_rads);
+    dg_feed_f64(&d, cl->ecu_fnd.sync.rpm);
+    dg_feed_f64(&d, cl->ecu_fnd.sync.crank_angle_deg);
+
+    dg_feed_i32(&d, cl->ecu_fnd.diag.active_count);
+    dg_feed_i32(&d, cl->ecu_fnd.diag.mil_on);
+    dg_feed_i32(&d, cl->ecu_fnd.diag.limp_home);
+    dg_feed_i32(&d, cl->ecu_fnd.diag.cmp_phase_fault);
+    dg_feed_f64(&d, cl->ecu_fnd.diag.ff_rpm);
+    dg_feed_f64(&d, cl->ecu_fnd.diag.ff_vbatt_V);
+    dg_feed_f64(&d, cl->ecu_fnd.diag.run_time_s);
+    for (k = 0; k < ECU_DTC_MAX; ++k) {
+        dg_feed_i32(&d, (int32_t)cl->ecu_fnd.diag.status[k]);
+        dg_feed_i32(&d, cl->ecu_fnd.diag.debounce[k]);
+    }
+
+    dg_feed_f64(&d, cl->ecu_ctrl.stft_i);
+    dg_feed_f64(&d, cl->ecu_ctrl.ltft);
+    dg_feed_f64(&d, cl->ecu_ctrl.knock_retard_deg);
+    dg_feed_f64(&d, cl->ecu_ctrl.idle_i);
+    dg_feed_f64(&d, cl->ecu_ctrl.wg_i);
+    dg_feed_f64(&d, cl->ecu_ctrl.scv_i);
+    dg_feed_i32(&d, cl->ecu_ctrl.rev_cut_latched);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.ve_est);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.m_air_cyl_kg);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.lambda_target);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.m_fuel_cmd_kg);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.inj_pw_s);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.ign_adv_deg);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.dwell_s);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.etc_cmd);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.wg_cmd);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.p_boost_tgt_pa);
+    dg_feed_f64(&d, cl->ecu_ctrl.out.p_rail_tgt_pa);
+    dg_feed_i32(&d, cl->ecu_ctrl.out.closed_loop_active);
+    dg_feed_i32(&d, cl->ecu_ctrl.out.spark_enable);
+    dg_feed_i32(&d, cl->ecu_ctrl.out.rev_limit_active);
+    dg_feed_i32(&d, cl->ecu_ctrl.out.limp_active);
+
+    /* Harness Faults & Events */
+    dg_feed_i32(&d, cl->harness.cfg.fault_gnd_corroded);
+    for (k = 0; k < HARNESS_SENS_COUNT; ++k) {
+        dg_feed_i32(&d, (int32_t)cl->harness.cfg.sens[k].fault);
+        dg_feed_i32(&d, cl->harness.cfg.sens[k].pin_map);
+    }
+    for (k = 0; k < HARNESS_ACT_COUNT; ++k) {
+        dg_feed_i32(&d, (int32_t)cl->harness.cfg.act[k].fault);
+        dg_feed_i32(&d, cl->harness.cfg.act[k].pin_map);
+    }
+    dg_feed_u32(&d, cl->events.total_seq);
+
+    out->tick_u64   = cl->clk.tick;
+    out->sim_time_s = (cl->clk.time_s == 0.0) ? 0.0 : cl->clk.time_s;
+    out->fnv64      = d.fnv64;
+    cl_sha256_final(&d.sha, out->sha256);
+}
+
+void sim_cl_digest_to_hex(const SimStateDigest *d, char out_hex[65])
+{
+    static const char k_hex[] = "0123456789abcdef";
+    uint32_t i;
+    if (!out_hex) return;
+    if (!d) {
+        memset(out_hex, '0', 64u);
+        out_hex[64] = '\0';
+        return;
+    }
+    for (i = 0u; i < 32u; ++i) {
+        out_hex[i * 2u + 0u] = k_hex[(d->sha256[i] >> 4) & 0x0Fu];
+        out_hex[i * 2u + 1u] = k_hex[d->sha256[i] & 0x0Fu];
+    }
+    out_hex[64] = '\0';
+}
+
+void sim_cl_ckpt_set_interval(SimClosedLoop *cl, uint32_t interval_ticks)
+{
+    if (!cl) return;
+    cl->checkpoints.interval_ticks = interval_ticks;
+}
+
+uint32_t sim_cl_ckpt_get_interval(const SimClosedLoop *cl)
+{
+    if (!cl) return 0u;
+    return cl->checkpoints.interval_ticks;
+}
+
+void sim_cl_ckpt_capture_now(SimClosedLoop *cl, SimCheckpoint *out)
+{
+    SimCheckpoint ck;
+    if (!cl || !cl->initialized) {
+        if (out) memset(out, 0, sizeof(*out));
+        return;
+    }
+    sim_cl_compute_digest(cl, &ck);
+    sim_ckpt_ring_push(&cl->checkpoints, &ck);
+    if (out) *out = ck;
+}
+
+void sim_cl_ckpt_clear(SimClosedLoop *cl)
+{
+    if (!cl) return;
+    sim_ckpt_ring_clear(&cl->checkpoints);
+    cl->checkpoints.total_seq = 0u;
+    cl->checkpoints.dropped   = 0u;
+}
+
+uint32_t sim_cl_ckpt_count(const SimClosedLoop *cl)
+{
+    if (!cl) return 0u;
+    return cl->checkpoints.count;
+}
+
+uint32_t sim_cl_ckpt_copy_fifo(const SimClosedLoop *cl, SimCheckpoint *out, uint32_t max_out)
+{
+    if (!cl) return 0u;
+    return sim_ckpt_ring_copy_fifo(&cl->checkpoints, out, max_out);
+}
+
+void sim_cl_cmd_log_set_active(SimClosedLoop *cl, int32_t active)
+{
+    if (!cl) return;
+    cl->cmd_log.active = active ? 1u : 0u;
+}
+
+int32_t sim_cl_cmd_log_is_active(const SimClosedLoop *cl)
+{
+    if (!cl) return 0;
+    return cl->cmd_log.active ? 1 : 0;
+}
+
+void sim_cl_cmd_log_clear(SimClosedLoop *cl)
+{
+    if (!cl) return;
+    sim_cmd_log_clear(&cl->cmd_log);
+    cl->cmd_log.total_seq = 0u;
+    cl->cmd_log.dropped   = 0u;
+}
+
+void sim_cl_cmd_log_record(SimClosedLoop *cl, const uint8_t cmd_24B[SIM_CMD24_BYTES])
+{
+    if (!cl || !cmd_24B) return;
+    if (!cl->cmd_log.active || cl->replay_queue.injecting) return;
+    sim_cmd_log_push(&cl->cmd_log, cl->clk.tick, cmd_24B);
+}
+
+uint32_t sim_cl_cmd_log_count(const SimClosedLoop *cl)
+{
+    if (!cl) return 0u;
+    return cl->cmd_log.count;
+}
+
+uint32_t sim_cl_cmd_log_copy_fifo(const SimClosedLoop *cl, SimReplayCmd *out, uint32_t max_out)
+{
+    if (!cl) return 0u;
+    return sim_cmd_log_copy_fifo(&cl->cmd_log, out, max_out);
+}
+
+static void cl_replay_sort_stable(SimReplayCmd *arr, uint32_t count)
+{
+    uint32_t i;
+    for (i = 1u; i < count; ++i) {
+        SimReplayCmd key = arr[i];
+        uint32_t j = i;
+        while (j > 0u && arr[j - 1u].tick_u64 > key.tick_u64) {
+            arr[j] = arr[j - 1u];
+            --j;
+        }
+        arr[j] = key;
+    }
+}
+
+void sim_cl_replay_clear(SimClosedLoop *cl)
+{
+    if (!cl) return;
+    memset(&cl->replay_queue, 0, sizeof(cl->replay_queue));
+}
+
+int sim_cl_replay_load(SimClosedLoop *cl, const SimReplayCmd *entries, uint32_t count)
+{
+    uint32_t i;
+    if (!cl) return -1;
+    if (count > SIM_REPLAY_CMD_CAP) return -1;
+    cl->replay_queue.count   = 0u;
+    cl->replay_queue.cursor  = 0u;
+    cl->replay_queue.applied = 0ULL;
+    if (entries && count > 0u) {
+        for (i = 0u; i < count; ++i) {
+            cl->replay_queue.items[i] = entries[i];
+        }
+        cl_replay_sort_stable(cl->replay_queue.items, count);
+        cl->replay_queue.count = count;
+    }
+    return 0;
+}
+
+int sim_cl_replay_append(SimClosedLoop *cl, uint64_t tick_u64, const uint8_t cmd_24B[SIM_CMD24_BYTES])
+{
+    uint32_t n;
+    if (!cl || !cmd_24B || cl->replay_queue.count >= SIM_REPLAY_CMD_CAP) {
+        return -1;
+    }
+    n = cl->replay_queue.count;
+    cl->replay_queue.items[n].tick_u64 = tick_u64;
+    memcpy(cl->replay_queue.items[n].cmd_24B, cmd_24B, SIM_CMD24_BYTES);
+    cl->replay_queue.count = n + 1u;
+    cl_replay_sort_stable(cl->replay_queue.items, cl->replay_queue.count);
+    return 0;
+}
+
+void sim_cl_replay_set_armed(SimClosedLoop *cl, int32_t armed)
+{
+    if (!cl) return;
+    cl->replay_queue.armed = armed ? 1u : 0u;
+    if (cl->replay_queue.armed) {
+        cl->replay_queue.cursor  = 0u;
+        cl->replay_queue.applied = 0ULL;
+    }
+}
+
+int32_t sim_cl_replay_is_armed(const SimClosedLoop *cl)
+{
+    if (!cl) return 0;
+    return cl->replay_queue.armed ? 1 : 0;
+}
+
+static uint32_t cl_rd_u32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static double cl_rd_f64_le(const uint8_t *p)
+{
+    uint64_t u = (uint64_t)p[0]        | ((uint64_t)p[1] << 8)  |
+                 ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 24) |
+                 ((uint64_t)p[4] << 32) | ((uint64_t)p[5] << 40) |
+                 ((uint64_t)p[6] << 48) | ((uint64_t)p[7] << 56);
+    double d = 0.0;
+    memcpy(&d, &u, sizeof(d));
+    return d;
+}
+
+int sim_cl_apply_cmd24(SimClosedLoop *cl, const uint8_t cmd_24B[SIM_CMD24_BYTES], int32_t record_if_active)
+{
+    uint8_t op, a, b, c;
+    uint32_t u32a;
+    double f64a, f64b;
+
+    if (!cl || !cmd_24B) return -1;
+
+    op   = cmd_24B[0];
+    a    = cmd_24B[1];
+    b    = cmd_24B[2];
+    c    = cmd_24B[3];
+    u32a = cl_rd_u32_le(cmd_24B + 4);
+    f64a = cl_rd_f64_le(cmd_24B + 8);
+    f64b = cl_rd_f64_le(cmd_24B + 16);
+
+    if (record_if_active && cl->cmd_log.active && !cl->replay_queue.injecting) {
+        switch (op) {
+        case SIM_CMD_CL_INIT:
+        case SIM_CMD_CL_RESET:
+        case SIM_CMD_CL_CONTROLS:
+        case SIM_CMD_CL_SET_1D_EULER:
+        case SIM_CMD_CL_SMOKE_DEMO:
+        case SIM_CMD_SET_ENG_FAULT:
+        case SIM_CMD_SET_SENS_FAULT:
+        case SIM_CMD_SET_ACT_FAULT:
+        case SIM_CMD_SET_GND_CORR:
+        case SIM_CMD_SWAP_PINS:
+        case SIM_CMD_CLEAR_DTCS:
+        case SIM_CMD_SIL_FAULT:
+        case SIM_CMD_CL_SET_BALANCER:
+        case SIM_CMD_CL_SET_1D_DIVIDER:
+            sim_cmd_log_push(&cl->cmd_log, cl->clk.tick, cmd_24B);
+            break;
+        default:
+            break;
+        }
+    }
+
+    switch (op) {
+    case SIM_CMD_CL_INIT:
+        return sim_cl_init(cl, (EngineLayout)a, (EcuCtrlEngineType)b,
+                           f64a > 200.0 ? f64a : 358.15, (uint64_t)u32a);
+    case SIM_CMD_CL_RESET:
+        sim_cl_reset(cl, (uint64_t)u32a);
+        return 0;
+    case SIM_CMD_CL_CONTROLS:
+        sim_cl_set_controls(cl, (int)a, (int)b, f64a, (int)(c & 1u),
+                            f64b, (int)((c >> 1) & 1u));
+        return 0;
+    case SIM_CMD_CL_SET_1D_EULER:
+        sim_cl_set_1d_euler(cl, (int32_t)a);
+        return 0;
+    case SIM_CMD_CL_SMOKE_DEMO:
+        sim_cl_set_smoke_demo(cl, (int32_t)a);
+        return 0;
+    case SIM_CMD_SET_ENG_FAULT:
+        sim_cl_set_engine_fault(cl, (SimClEngineFaultId)u32a, f64a);
+        return 0;
+    case SIM_CMD_SET_SENS_FAULT:
+        sim_cl_set_harness_sens_fault(cl, (HarnessSensPin)a, (WireFaultType)b);
+        return 0;
+    case SIM_CMD_SET_ACT_FAULT:
+        sim_cl_set_harness_act_fault(cl, (HarnessActPin)a, (WireFaultType)b);
+        return 0;
+    case SIM_CMD_SET_GND_CORR:
+        sim_cl_set_harness_gnd_corroded(cl, (int32_t)a);
+        return 0;
+    case SIM_CMD_SWAP_PINS:
+        sim_cl_swap_harness_sens_pins(cl, (HarnessSensPin)a, (HarnessSensPin)b);
+        return 0;
+    case SIM_CMD_CLEAR_DTCS:
+        sim_cl_clear_dtcs(cl);
+        return 0;
+    case SIM_CMD_SIL_FAULT:
+        return sim_cl_set_sil_sens_fault(cl, (int32_t)u32a, (int32_t)f64a);
+    case SIM_CMD_CL_SET_BALANCER:
+        sim_cl_set_balancer_enabled(cl, (int32_t)a);
+        return 0;
+    case SIM_CMD_CL_SET_1D_DIVIDER:
+        return sim_cl_set_1d_divider(cl, u32a > 0u ? u32a : (uint32_t)a);
+    default:
+        return -1;
+    }
+}
+
+int sim_cl_step_ticks(SimClosedLoop *cl, uint32_t n_ticks)
+{
+    uint32_t i;
+    if (!cl || !cl->initialized) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    for (i = 0u; i < n_ticks; ++i) {
+        int rc = sim_cl_step_tick(cl);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    return 0;
+}
+
+int sim_cl_step_to_tick(SimClosedLoop *cl, uint64_t target_tick)
+{
+    if (!cl || !cl->initialized) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    while (cl->clk.tick < target_tick) {
+        int rc = sim_cl_step_tick(cl);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    return 0;
 }

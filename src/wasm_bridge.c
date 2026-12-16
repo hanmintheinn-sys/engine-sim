@@ -58,6 +58,53 @@ static double         g_cl_spark_vis_s[KIN_MAX_CYL];
 static double         g_cl_inj_vis_s[KIN_MAX_CYL];
 static double         g_cl_knock_vis_s   = 0.0;
 static uint32_t       g_cl_trace_count   = 0u;
+static int            g_in_cmd_dispatch  = 0;
+static SimStateDigest g_m8_digest;
+static char           g_m8_digest_hex[65];
+static SimCheckpoint  g_m8_ckpt_drain[SIM_CHECKPOINT_CAP];
+static SimReplayCmd   g_m8_rec_drain[SIM_CMD_LOG_CAP];
+static SimReplayCmd   g_m8_replay_stage[SIM_REPLAY_CMD_CAP];
+static uint8_t        g_m8_cmd24_staging[SIM_CMD24_BYTES];
+
+static void m8_encode_cmd24(uint8_t out[SIM_CMD24_BYTES],
+                            uint8_t op, uint8_t a, uint8_t b, uint8_t c,
+                            uint32_t u32a, double f64a, double f64b)
+{
+    uint64_t ua = 0ULL, ub = 0ULL;
+    memset(out, 0, SIM_CMD24_BYTES);
+    out[0] = op;
+    out[1] = a;
+    out[2] = b;
+    out[3] = c;
+    out[4] = (uint8_t)(u32a);
+    out[5] = (uint8_t)(u32a >> 8);
+    out[6] = (uint8_t)(u32a >> 16);
+    out[7] = (uint8_t)(u32a >> 24);
+    memcpy(&ua, &f64a, 8u);
+    memcpy(&ub, &f64b, 8u);
+    out[8]  = (uint8_t)(ua);        out[9]  = (uint8_t)(ua >> 8);
+    out[10] = (uint8_t)(ua >> 16);  out[11] = (uint8_t)(ua >> 24);
+    out[12] = (uint8_t)(ua >> 32);  out[13] = (uint8_t)(ua >> 40);
+    out[14] = (uint8_t)(ua >> 48);  out[15] = (uint8_t)(ua >> 56);
+    out[16] = (uint8_t)(ub);        out[17] = (uint8_t)(ub >> 8);
+    out[18] = (uint8_t)(ub >> 16);  out[19] = (uint8_t)(ub >> 24);
+    out[20] = (uint8_t)(ub >> 32);  out[21] = (uint8_t)(ub >> 40);
+    out[22] = (uint8_t)(ub >> 48);  out[23] = (uint8_t)(ub >> 56);
+}
+
+static void m8_maybe_record(uint8_t op, uint8_t a, uint8_t b, uint8_t c,
+                            uint32_t u32a, double f64a, double f64b)
+{
+    uint8_t pkt[SIM_CMD24_BYTES];
+    if (!g_cl_initialized || g_in_cmd_dispatch) {
+        return;
+    }
+    if (!sim_cl_cmd_log_is_active(&g_cl)) {
+        return;
+    }
+    m8_encode_cmd24(pkt, op, a, b, c, u32a, f64a, f64b);
+    sim_cl_cmd_log_record(&g_cl, pkt);
+}
 
 static void cl_pack_trace16(const SimClosedLoop *cl, double out[16])
 {
@@ -1086,29 +1133,9 @@ EMSCRIPTEN_KEEPALIVE
 void wasm_sil_set_fault(int sock_id, int fault_flags)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
-        WireFaultType wf = WIRE_FAULT_NONE;
-        if (fault_flags == SOCK_FAULT_OPEN) wf = WIRE_FAULT_OPEN;
-        else if (fault_flags == SOCK_FAULT_SHORT_GND) wf = WIRE_FAULT_SHORT_GND;
-        else if (fault_flags == SOCK_FAULT_SHORT_VBATT) wf = WIRE_FAULT_SHORT_VBATT;
-        switch (sock_id) {
-        case 0:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CKP, wf);     break;
-        case 1:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CMP, wf);     break;
-        case 2:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_MAP, wf);     break;
-        case 3:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_CLT, wf);     break;
-        case 4:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_RAIL_P, wf);  break;
-        case 5:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_O2, wf);      break;
-        case 6:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_TPS1, wf);    break;
-        case 7:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_TPS2, wf);    break;
-        case 8:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_IAT, wf);     break;
-        case 9:  sim_cl_set_harness_sens_fault(&g_cl, HPIN_KNOCK, wf);   break;
-        case 10: sim_cl_set_harness_sens_fault(&g_cl, HPIN_VBATT, wf);   break;
-        case 11: sim_cl_set_harness_sens_fault(&g_cl, HPIN_OIL_P, wf);   break;
-        case 12: sim_cl_set_harness_sens_fault(&g_cl, HPIN_BOOST_P, wf); break;
-        case 13: sim_cl_set_harness_sens_fault(&g_cl, HPIN_APP1, wf);    break;
-        case 14: sim_cl_set_harness_sens_fault(&g_cl, HPIN_APP2, wf);    break;
-        case 15: sim_cl_set_harness_sens_fault(&g_cl, HPIN_DPF_DP, wf);  break;
-        default: break;
-        }
+        m8_maybe_record((uint8_t)SIM_CMD_SIL_FAULT, 0u, 0u, 0u,
+                        (uint32_t)sock_id, (double)fault_flags, 0.0);
+        (void)sim_cl_set_sil_sens_fault(&g_cl, (int32_t)sock_id, (int32_t)fault_flags);
         return;
     }
     if (!g_initialized || sock_id < 0 || sock_id >= g_sim.sil_bench.bus.n_sockets) {
@@ -1177,7 +1204,8 @@ EMSCRIPTEN_KEEPALIVE void wasm_cl_scope_reset(void);
 
 static void cl_on_tick_post_step(void)
 {
-    const double dt_tick = 5.0e-5;
+    const double dt_tick = (g_cl.clk.cfg.dt_ns > 0ULL)
+        ? ((double)g_cl.clk.cfg.dt_ns * 1.0e-9) : 5.0e-5;
     const int n_cyl = g_cl.crank_cfg.n_cyl;
     int k;
     int any_knock = g_cl.sock_next.knock_detected ? 1 : 0;
@@ -1266,6 +1294,7 @@ void wasm_cl_reset(uint32_t seed)
         (void)wasm_cl_init((int)LAYOUT_I4, (int)ECUC_ENG_SI_GASOLINE, 358.15, seed);
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_RESET, 0u, 0u, 0u, seed, 0.0, 0.0);
     g_active_mode = 1;
     sim_cl_reset(&g_cl, (uint64_t)seed);
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
@@ -1281,6 +1310,11 @@ void wasm_cl_set_controls(int key_run, int key_crank, double pedal,
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_CONTROLS,
+                    (uint8_t)(key_run ? 1u : 0u),
+                    (uint8_t)(key_crank ? 1u : 0u),
+                    (uint8_t)((ac_clutch_cmd ? 1u : 0u) | ((clutch_engaged ? 1u : 0u) << 1)),
+                    0u, pedal, dyno_torque_nm);
     sim_cl_set_controls(&g_cl, key_run, key_crank, pedal, ac_clutch_cmd,
                         dyno_torque_nm, clutch_engaged);
 }
@@ -1487,6 +1521,8 @@ void wasm_set_engine_fault(int fault_id, double value)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_SET_ENG_FAULT, 0u, 0u, 0u,
+                    (uint32_t)fault_id, value, 0.0);
     sim_cl_set_engine_fault(&g_cl, (SimClEngineFaultId)fault_id, value);
 }
 
@@ -1496,6 +1532,8 @@ void wasm_set_harness_sens_fault(int pin_idx, int fault_type)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_SET_SENS_FAULT,
+                    (uint8_t)pin_idx, (uint8_t)fault_type, 0u, 0u, 0.0, 0.0);
     sim_cl_set_harness_sens_fault(&g_cl, (HarnessSensPin)pin_idx, (WireFaultType)fault_type);
 }
 
@@ -1505,6 +1543,8 @@ void wasm_set_harness_act_fault(int pin_idx, int fault_type)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_SET_ACT_FAULT,
+                    (uint8_t)pin_idx, (uint8_t)fault_type, 0u, 0u, 0.0, 0.0);
     sim_cl_set_harness_act_fault(&g_cl, (HarnessActPin)pin_idx, (WireFaultType)fault_type);
 }
 
@@ -1514,6 +1554,8 @@ void wasm_set_harness_gnd_corroded(int corroded)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_SET_GND_CORR,
+                    (uint8_t)(corroded ? 1u : 0u), 0u, 0u, 0u, 0.0, 0.0);
     sim_cl_set_harness_gnd_corroded(&g_cl, (int32_t)corroded);
 }
 
@@ -1523,6 +1565,8 @@ void wasm_swap_harness_sens_pins(int pin_a, int pin_b)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_SWAP_PINS,
+                    (uint8_t)pin_a, (uint8_t)pin_b, 0u, 0u, 0.0, 0.0);
     sim_cl_swap_harness_sens_pins(&g_cl, (HarnessSensPin)pin_a, (HarnessSensPin)pin_b);
 }
 
@@ -1534,6 +1578,7 @@ void wasm_clear_dtcs(void)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_CLEAR_DTCS, 0u, 0u, 0u, 0u, 0.0, 0.0);
     sim_cl_clear_dtcs(&g_cl);
     obd_ff_reset();
     sim_cl_get_telemetry(&g_cl, &g_cl_telem);
@@ -1885,52 +1930,12 @@ int wasm_cl_get_knock_flag(void)
 EMSCRIPTEN_KEEPALIVE
 void wasm_cl_set_smoke_demo(int demo_id)
 {
-    int is_diesel, k;
     if (!g_cl_initialized) {
         return;
     }
-    is_diesel = (g_cl.eng_type == ECUC_ENG_CI_DIESEL) ? 1 : 0;
-
-    /* Reset demo-touched parameters cleanly to nominal baselines */
-    g_cl.ecu_ctrl.cfg.afr_stoich     = is_diesel ? 14.5 : 14.7;
-    g_cl.ecu_ctrl.ltft               = 0.0;
-    g_cl.ecu_ctrl.stft_i             = 0.0;
-    g_cl.exh.cfg.fault_o2_open       = 0;
-    g_cl.exh.cfg.fault_wg_stuck_open = 0;
-    g_cl.intake.cfg.filter_clog_frac = 0.0;
-    g_cl.smoke.cfg.fault_dpf_removed = 0;
-    g_cl.smoke.cfg.lambda_soot_onset = is_diesel ? 1.15 : 0.92;
-    g_cl.smoke.cfg.k_soot_yield      = is_diesel ? 0.045 : 0.025;
-    g_cl.smoke.cfg.sigma_blue_m2_kg  = 3200.0;
-    g_cl.block_head.cfg.fault_gasket_blown = 0;
-    for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
-        g_cl.piston_ring[k].cfg.fault_ring_stuck = 0;
-        g_cl.piston_ring[k].cfg.ring_wear_frac   = 0.0;
-    }
-
-    if (demo_id == 1) {
-        /* Rich / Black Soot Smoke */
-        g_cl.ecu_ctrl.cfg.afr_stoich     = 8.5;
-        g_cl.exh.cfg.fault_o2_open       = 1;
-        g_cl.exh.cfg.fault_wg_stuck_open = 1;
-        g_cl.smoke.cfg.fault_dpf_removed = 1;
-        g_cl.smoke.cfg.k_soot_yield      = is_diesel ? 0.085 : 0.075;
-        if (is_diesel) {
-            g_cl.smoke.cfg.lambda_soot_onset = 4.20;
-        }
-    } else if (demo_id == 2) {
-        /* Oil Burn / Blue Smoke */
-        for (k = 0; k < g_cl.crank_cfg.n_cyl && k < KIN_MAX_CYL; ++k) {
-            g_cl.piston_ring[k].cfg.fault_ring_stuck = 1;
-            g_cl.piston_ring[k].cfg.ring_wear_frac   = 1.0;
-        }
-        g_cl.smoke.cfg.sigma_blue_m2_kg = 28000.0;
-    } else if (demo_id == 3) {
-        /* Head Gasket / White Coolant Steam */
-        sim_cl_set_engine_fault(&g_cl, CL_FAULT_HEAD_GASKET_BLOWN, 1.0);
-    }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_SMOKE_DEMO, (uint8_t)demo_id, 0u, 0u, 0u, 0.0, 0.0);
+    sim_cl_set_smoke_demo(&g_cl, (int32_t)demo_id);
 }
-
 
 /* ============================================================================
  * Phase 5C 0D+1D Euler Toggle & Native Server Introspection Helpers
@@ -1941,6 +1946,8 @@ void wasm_cl_set_1d_euler(int enable)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_SET_1D_EULER,
+                    (uint8_t)(enable ? 1u : 0u), 0u, 0u, 0u, 0.0, 0.0);
     sim_cl_set_1d_euler(&g_cl, (int32_t)(enable ? 1 : 0));
 }
 
@@ -1950,6 +1957,8 @@ void wasm_cl_set_balancer_enabled(int enabled)
     if (!g_cl_initialized) {
         return;
     }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_SET_BALANCER,
+                    (uint8_t)(enabled ? 1u : 0u), 0u, 0u, 0u, 0.0, 0.0);
     sim_cl_set_balancer_enabled(&g_cl, (int32_t)(enabled ? 1 : 0));
     wasm_pack_bm_state_f32();
 }
@@ -2031,4 +2040,276 @@ EMSCRIPTEN_KEEPALIVE
 int wasm_apply_profile_pod(void)
 {
     return wasm_apply_profile_pod_seed(1u);
+}
+
+/* ============================================================================
+ * Phase M8 — Multi-Rate 1D Divider, Canonical Digest, Checkpoints & Replay API
+ * Zero-Malloc Static Staging Buffers | Strict C99
+ * ============================================================================ */
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_set_1d_divider(int div_1d)
+{
+    if (!g_cl_initialized || div_1d <= 0) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    m8_maybe_record((uint8_t)SIM_CMD_CL_SET_1D_DIVIDER,
+                    (uint8_t)(div_1d < 255 ? div_1d : 255), 0u, 0u,
+                    (uint32_t)div_1d, 0.0, 0.0);
+    return sim_cl_set_1d_divider(&g_cl, (uint32_t)div_1d);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_get_1d_divider(void)
+{
+    if (!g_cl_initialized) {
+        return 2;
+    }
+    return (int)sim_cl_get_1d_divider(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_step_ticks(uint32_t n_ticks)
+{
+    uint32_t i;
+    int rc = 0;
+    if (!g_cl_initialized) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    if (n_ticks > 0u) {
+        capture_snap_stage();
+    }
+    for (i = 0u; i < n_ticks; ++i) {
+        rc = sim_cl_step_tick(&g_cl);
+        if (rc != 0) {
+            break;
+        }
+        if (n_ticks <= 2048u || (i + 64u) >= n_ticks) {
+            record_scope_sample();
+            cl_on_tick_post_step();
+        }
+    }
+    sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+    obd_ff_update();
+    refresh_cl_pose_f32();
+    if (i > 0u) {
+        commit_prev_from_stage();
+    }
+    return rc;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_step_to_tick(uint32_t target_lo, uint32_t target_hi)
+{
+    uint64_t target = ((uint64_t)target_hi << 32) | (uint64_t)target_lo;
+    if (!g_cl_initialized) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    if (target <= g_cl.clk.tick) {
+        return 0;
+    }
+    while (g_cl.clk.tick < target) {
+        uint64_t rem = target - g_cl.clk.tick;
+        uint32_t chunk = (rem > 1000000ULL) ? 1000000u : (uint32_t)rem;
+        int rc = wasm_cl_step_ticks(chunk);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    return 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_compute_digest(void)
+{
+    memset(&g_m8_digest, 0, sizeof(g_m8_digest));
+    if (g_cl_initialized) {
+        sim_cl_compute_digest(&g_cl, &g_m8_digest);
+    }
+    sim_cl_digest_to_hex(&g_m8_digest, g_m8_digest_hex);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_get_digest_fnv_lo(void)
+{
+    return (uint32_t)(g_m8_digest.fnv64 & 0xFFFFFFFFULL);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_get_digest_fnv_hi(void)
+{
+    return (uint32_t)((g_m8_digest.fnv64 >> 32) & 0xFFFFFFFFULL);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t *wasm_cl_get_digest_ptr(void)
+{
+    return (const uint8_t *)&g_m8_digest;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *wasm_cl_get_digest_hex_ptr(void)
+{
+    return g_m8_digest_hex;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_ckpt_set_interval(uint32_t interval_ticks)
+{
+    if (!g_cl_initialized) {
+        g_cl.checkpoints.interval_ticks = interval_ticks;
+        return;
+    }
+    sim_cl_ckpt_set_interval(&g_cl, interval_ticks);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_ckpt_get_interval(void)
+{
+    return sim_cl_ckpt_get_interval(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_ckpt_capture_now(void)
+{
+    if (!g_cl_initialized) {
+        return;
+    }
+    sim_cl_ckpt_capture_now(&g_cl, &g_m8_digest);
+    sim_cl_digest_to_hex(&g_m8_digest, g_m8_digest_hex);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_ckpt_clear(void)
+{
+    sim_cl_ckpt_clear(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_ckpt_count(void)
+{
+    return sim_cl_ckpt_count(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_ckpt_drain_copy(void)
+{
+    return sim_cl_ckpt_copy_fifo(&g_cl, g_m8_ckpt_drain, SIM_CHECKPOINT_CAP);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t *wasm_cl_ckpt_drain_ptr(void)
+{
+    return (const uint8_t *)g_m8_ckpt_drain;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_cmd_log_set_active(int active)
+{
+    sim_cl_cmd_log_set_active(&g_cl, active ? 1 : 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_cmd_log_is_active(void)
+{
+    return (int)sim_cl_cmd_log_is_active(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_cmd_log_clear(void)
+{
+    sim_cl_cmd_log_clear(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_cmd_log_count(void)
+{
+    return sim_cl_cmd_log_count(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_cmd_log_drain_copy(void)
+{
+    return sim_cl_cmd_log_copy_fifo(&g_cl, g_m8_rec_drain, SIM_CMD_LOG_CAP);
+}
+
+EMSCRIPTEN_KEEPALIVE
+const uint8_t *wasm_cl_cmd_log_drain_ptr(void)
+{
+    return (const uint8_t *)g_m8_rec_drain;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_replay_clear(void)
+{
+    sim_cl_replay_clear(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint8_t *wasm_cl_replay_stage_ptr(void)
+{
+    return (uint8_t *)g_m8_replay_stage;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_replay_stage_cap(void)
+{
+    return (int)SIM_REPLAY_CMD_CAP;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_replay_commit_stage(uint32_t count)
+{
+    if (count > SIM_REPLAY_CMD_CAP) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    return sim_cl_replay_load(&g_cl, g_m8_replay_stage, count);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint8_t *wasm_cl_cmd24_stage_ptr(void)
+{
+    return g_m8_cmd24_staging;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_replay_append_staged(uint32_t tick_lo, uint32_t tick_hi)
+{
+    uint64_t tick = ((uint64_t)tick_hi << 32) | (uint64_t)tick_lo;
+    return sim_cl_replay_append(&g_cl, tick, g_m8_cmd24_staging);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_apply_cmd24_staged(int record_if_active)
+{
+    int rc;
+    if (!g_cl_initialized) {
+        return (int)SIM_ERR_CONFIG;
+    }
+    g_in_cmd_dispatch = 1;
+    rc = sim_cl_apply_cmd24(&g_cl, g_m8_cmd24_staging, record_if_active ? 1 : 0);
+    g_in_cmd_dispatch = 0;
+    if (rc == 0) {
+        sim_cl_get_telemetry(&g_cl, &g_cl_telem);
+        refresh_cl_pose_f32();
+    }
+    return rc;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void wasm_cl_replay_set_armed(int armed)
+{
+    sim_cl_replay_set_armed(&g_cl, armed ? 1 : 0);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int wasm_cl_replay_is_armed(void)
+{
+    return (int)sim_cl_replay_is_armed(&g_cl);
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t wasm_cl_replay_applied_count(void)
+{
+    return (uint32_t)g_cl.replay_queue.applied;
 }
