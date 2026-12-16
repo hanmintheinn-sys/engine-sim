@@ -163,3 +163,10 @@ Classification strictly follows project rules: `IMPLEMENTED` (code + passing aut
   - `M5-1`: `test_i4_option_a_mm.glb` SO(3) parity (`det = +1.00`, `cadDiff = 0.00e+0 m`, `closureErr = 6.94e-17 m`, `parityErr = 0.00e+0 m`).
   - `M5-2`: 10,000-frame hot-path `31.57 ms` (`3.16 us/frame`, retained `heapDelta = 43.7 KB`, `applyPose = 0.1 KB` with `--expose-gc`).
 - **Regression Verified**: `G1..G7` PASS, `W1..W4` PASS, `make test_m3` (`2/2` C99 + `3/3` E2E) PASS, `verify_phase3_5c.py` PASS (`wasm_exports=158`, `ws_methods=163`, `missing=0`, `SIM5_v2_fixed=1936B`).
+
+## M6 Verification Snapshot (2026-12-16)
+- **Branch / Scope**: `arch-m6-glb-integration` — Offline CAD/GLB -> Geometry Registry v1.1 pipeline (`tools/cad_to_glb_pipeline.py`), 4 Option-A multi-layout fixtures (`I4`, `V6`, `V8`, `BOXER4`), pure-JS offline SHA-256 verification (`web/glb_loader.js`), unified GPU disposal (`web/glb_rig_adapter.js`), bundled Option-A autoload + procedural fallback (`web/app.js`, `web/index.html`), and integrated monorepo HM Part Factory (`web/factory/` sharing `web/vendor/three.module.min.js`, `glb_loader.js`, and `geometry_registry_loader.js`; `0` edits to C99 `src/`).
+- **Automated Gates**:
+  - `make test_m6`: `4/4 PASS` — `M6-1` (4/4 Option-A `det=+1` + 4/4 tamper rejection), `M6-2` (`I4+V6+V8+BOXER4` 0-regex mount & 720-deg closure `1.55e-17 m`), `M6-3` (12x swap GPU disposal, `retainedGPU=0`), `M6-4` (CLI `package` round-trip + 10k hot-path zero-alloc).
+  - `make test_factory`: `3/3 PASS` — `FACTORY_OPTION_A_X_AXIAL` & `ENGINE_Z_AXIAL` (`RT=0.00000 mm`, `v1.1=VALID`, `det=+1`, SHA-256 parity + tamper check, `NOT_APPLICABLE` rejection).
+- **Regression Verified**: `make test_m4_m5` (`4/4 PASS`), `G1..G7` PASS, `W1..W4` PASS, `verify_phase3_5c.py` PASS (`wasm_exports=158`, `ws_methods=163`, `missing=0`, `SIM5_v2_fixed=1936B`).

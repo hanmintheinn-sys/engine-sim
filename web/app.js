@@ -9,7 +9,7 @@ import {
 /* === HMTECH_GLB_IMPORTS_BEGIN === */
 import { PhysicsStateBuffer } from './physics_state_buffer.js';
 import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_mapper.js';
-import { parseGLB, buildThreeSceneFromGLB } from './glb_loader.js';
+import { parseGLB, buildThreeSceneFromGLB, verifyGlbSha256 } from './glb_loader.js';
 import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
 import { createGlbNodeMapperUI } from './glb_node_mapper_ui.js';
 import { validateGeometryRegistry } from './geometry_registry_loader.js';
@@ -3651,7 +3651,27 @@ const GLB_DEMO_SPECS = Object.freeze({
         label: 'test_i4_option_a_mm',
         layoutId: 4,
     },
+    v6_option_a: {
+        url: './assets/test_v6_option_a_mm.glb',
+        registryUrl: './assets/test_v6_option_a_mm_registry.json',
+        label: 'test_v6_option_a_mm',
+        layoutId: 8,
+    },
+    v8_option_a: {
+        url: './assets/test_v8_option_a_mm.glb',
+        registryUrl: './assets/test_v8_option_a_mm_registry.json',
+        label: 'test_v8_option_a_mm',
+        layoutId: 9,
+    },
+    boxer4_option_a: {
+        url: './assets/test_boxer4_option_a_mm.glb',
+        registryUrl: './assets/test_boxer4_option_a_mm_registry.json',
+        label: 'test_boxer4_option_a_mm',
+        layoutId: null,
+    },
 });
+
+const BUNDLED_OPTION_A_BY_LAYOUT = Object.freeze({ 4: 'i4_option_a', 8: 'v6_option_a', 9: 'v8_option_a' });
 
 function setGlbHudText(text) {
     const el = document.getElementById('hud-glb-status');
@@ -3695,6 +3715,24 @@ function syncGlbMapperAndRig() {
         glbState.mapper.configureFromBridge(state.wasm);
     }
     disposeGlbRigOnly();
+    if (!glbState._suppressAutoload && glbState.isBundled && glbState.mode !== 'procedural' &&
+        Number.isInteger(state.layoutId) && glbState.bundledLayoutId !== state.layoutId) {
+        const nextKey = BUNDLED_OPTION_A_BY_LAYOUT[state.layoutId];
+        if (nextKey) {
+            const selDemo = document.getElementById('sel-glb-demo');
+            if (selDemo) selDemo.value = nextKey;
+            loadBundledGlbSpec(nextKey, { switchLayout: false });
+            return;
+        }
+        // Fallback cleanly to procedural view if no bundled GLB exists for this layout
+        glbState.lastParsed = null;
+        glbState.registry = null;
+        glbState.bundledKey = null;
+        glbState.bundledLayoutId = null;
+        applyGlbVisibility();
+        setGlbHudText('GLB: Procedural fallback (no bundled asset for layout)');
+        return;
+    }
     if (!glbState.lastParsed || !view3d.scene) {
         applyGlbVisibility();
         if (glbState.mapperUI) glbState.mapperUI.refresh();
@@ -3739,11 +3777,31 @@ function syncGlbMapperAndRig() {
     if (glbState.mapperUI) glbState.mapperUI.refresh();
 }
 
-function loadGlbArrayBuffer(buf, label) {
+function loadGlbArrayBuffer(buf, label, opts = {}) {
     try {
+        const expectedSha = glbState.registry && glbState.registry.assetMetadata
+            ? glbState.registry.assetMetadata.glbSha256
+            : '';
+        let shaVerified = false;
+        if (expectedSha) {
+            const shaRes = verifyGlbSha256(buf, expectedSha);
+            if (!shaRes.ok) {
+                disposeGlbRigOnly();
+                glbState.lastParsed = null;
+                glbState.sha256Verified = false;
+                applyGlbVisibility();
+                setGlbHudText(`GLB SHA-256 Mismatch (${label || 'asset'}): expected ${shaRes.expected.slice(0, 10)}.. got ${shaRes.actual.slice(0, 10)}..`);
+                return false;
+            }
+            shaVerified = true;
+        }
         const parsed = parseGLB(buf);
         glbState.lastParsed = parsed;
         glbState.label = label || 'custom.glb';
+        glbState.sha256Verified = shaVerified;
+        glbState.isBundled = Boolean(opts.isBundled);
+        glbState.bundledKey = opts.bundledKey || null;
+        glbState.bundledLayoutId = opts.layoutId !== undefined ? opts.layoutId : null;
         if (glbState.mode === 'procedural') {
             glbState.mode = 'hybrid';
             const selMode = document.getElementById('sel-glb-mode');
@@ -3754,8 +3812,62 @@ function loadGlbArrayBuffer(buf, label) {
         const btnMap = document.getElementById('btn-glb-mapper');
         if (btnMap) btnMap.disabled = false;
         syncGlbMapperAndRig();
+        return true;
     } catch (err) {
+        disposeGlbRigOnly();
+        applyGlbVisibility();
         setGlbHudText(`GLB Error: ${err && err.message ? err.message : String(err)}`);
+        return false;
+    }
+}
+
+async function loadBundledGlbSpec(key, opts = {}) {
+    const spec = GLB_DEMO_SPECS[key] || GLB_DEMO_SPECS.i4_option_a || GLB_DEMO_SPECS.i4;
+    if (!spec) return false;
+    const seq = (glbState.loadSeq = (glbState.loadSeq || 0) + 1);
+    const selCoord = document.getElementById('sel-glb-coord');
+    try {
+        if (opts.switchLayout !== false && Number.isInteger(spec.layoutId) &&
+            typeof initEngine === 'function' && state.layoutId !== spec.layoutId) {
+            const laySel = document.getElementById('sel-layout') || document.getElementById('layout-select');
+            if (laySel) laySel.value = String(spec.layoutId);
+            glbState._suppressAutoload = true;
+            try {
+                initEngine(spec.layoutId, state.fuelMode, false);
+            } finally {
+                glbState._suppressAutoload = false;
+            }
+        }
+        setGlbHudText(`GLB: Fetching ${spec.label}...`);
+        let nextRegistry = null;
+        if (spec.registryUrl) {
+            const regRes = await fetch(spec.registryUrl);
+            if (seq !== glbState.loadSeq) return false;
+            if (!regRes.ok) throw new Error(`Registry HTTP ${regRes.status}`);
+            const regCheck = validateGeometryRegistry(await regRes.text());
+            if (!regCheck.ok) throw new Error(`Registry invalid: ${regCheck.errors[0]}`);
+            nextRegistry = regCheck.normalized;
+            const sf = nextRegistry.coordinateMapping.sourceFrame;
+            if (selCoord && COORD_PRESETS[sf]) selCoord.value = sf;
+        }
+        const res = await fetch(spec.url);
+        if (seq !== glbState.loadSeq) return false;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
+        if (seq !== glbState.loadSeq) return false;
+        glbState.registry = nextRegistry;
+        return loadGlbArrayBuffer(buf, spec.label, {
+            isBundled: true,
+            bundledKey: key,
+            layoutId: spec.layoutId,
+        });
+    } catch (err) {
+        if (seq === glbState.loadSeq) {
+            disposeGlbRigOnly();
+            applyGlbVisibility();
+            setGlbHudText(`GLB Fetch Fail: ${err && err.message ? err.message : String(err)}`);
+        }
+        return false;
     }
 }
 
@@ -3861,35 +3973,8 @@ function initGlbRigUI() {
 
     if (btnDemo) {
         btnDemo.addEventListener('click', async () => {
-            const key = (selDemo && selDemo.value) || 'i4';
-            const spec = GLB_DEMO_SPECS[key] || GLB_DEMO_SPECS.i4;
-            try {
-                // Auto-switch engine layout to match selected I4 / V6 / V8 demo assembly
-                if (typeof initEngine === 'function' && state.layoutId !== spec.layoutId) {
-                    const laySel = document.getElementById('sel-layout') || document.getElementById('layout-select');
-                    if (laySel) laySel.value = String(spec.layoutId);
-                    initEngine(spec.layoutId, state.fuelMode, false);
-                }
-                setGlbHudText(`GLB: Fetching ${spec.label}...`);
-                glbState.registry = null;
-                if (spec.registryUrl) {
-                    const regRes = await fetch(spec.registryUrl);
-                    if (regRes.ok) {
-                        const regCheck = validateGeometryRegistry(await regRes.text());
-                        if (regCheck.ok) {
-                            glbState.registry = regCheck.normalized;
-                            const sf = regCheck.normalized.coordinateMapping.sourceFrame;
-                            if (selCoord && COORD_PRESETS[sf]) selCoord.value = sf;
-                        }
-                    }
-                }
-                const res = await fetch(spec.url);
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const buf = await res.arrayBuffer();
-                loadGlbArrayBuffer(buf, spec.label);
-            } catch (err) {
-                setGlbHudText(`GLB Fetch Fail: ${err.message}`);
-            }
+            const key = (selDemo && selDemo.value) || 'i4_option_a';
+            await loadBundledGlbSpec(key, { switchLayout: true });
         });
     }
 
@@ -3906,6 +3991,10 @@ function initGlbRigUI() {
             glbState.lastParsed = null;
             glbState.registry = null;
             glbState.label = '';
+            glbState.isBundled = false;
+            glbState.bundledKey = null;
+            glbState.bundledLayoutId = null;
+            glbState.sha256Verified = false;
             glbState.mode = 'procedural';
             if (selMode) selMode.value = 'procedural';
             btnClear.disabled = true;

@@ -1,0 +1,1120 @@
+{
+  "schemaVersion": "hmtech.geometry_registry.v1.1",
+  "assetMetadata": {
+    "assetId": "test_v6_option_a_mm",
+    "engineProfileId": "v6_30l_si_na",
+    "glbUri": "./assets/test_v6_option_a_mm.glb",
+    "glbSha256": "0b69faf711ec7eedff44c9ec62cef4cd9710fc4eddc87d9a0e996e7b28553d7c",
+    "generator": "tools/gen_test_engine_glb.py",
+    "authoringUnits": "mm",
+    "unitScaleToMeters": 0.001
+  },
+  "coordinateMapping": {
+    "sourceFrame": "FACTORY_OPTION_A_X_AXIAL",
+    "targetFrame": "ENGINE_Z_AXIAL_Y_UP_M",
+    "basisMatrix3x3": [
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      -1,
+      0,
+      0
+    ],
+    "originOffsetM": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "restPoseMode": "assembled_theta0"
+  },
+  "valvetrainRig": {
+    "type": "DOHC",
+    "intakeTiltDeg": 20.0,
+    "exhaustTiltDeg": 20.0,
+    "mirrorVBank": true
+  },
+  "components": [
+    {
+      "componentId": "CRANK_SHAFT",
+      "glbNodeName": "CRANK_SHAFT",
+      "role": "CRANK_SHAFT",
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "FLYWHEEL",
+      "glbNodeName": "FLYWHEEL",
+      "role": "FLYWHEEL",
+      "parentComponentId": "CRANK_SHAFT",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "BLK_BLOCK",
+      "glbNodeName": "BLK_BLOCK",
+      "role": "BLK_BLOCK",
+      "parentComponentId": null,
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "BLK_HEAD",
+      "glbNodeName": "BLK_HEAD",
+      "role": "BLK_HEAD",
+      "bankIndex": 0,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "BALANCER_L",
+      "glbNodeName": "BALANCER_L",
+      "role": "BALANCER_L",
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "explicit_local",
+      "explicitPivotEngineM": [
+        -0.085,
+        0.04,
+        0.0
+      ]
+    },
+    {
+      "componentId": "BLK_HEAD_B2",
+      "glbNodeName": "BLK_HEAD_B2",
+      "role": "BLK_HEAD_B2",
+      "bankIndex": 1,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CAM_IN_B1",
+      "glbNodeName": "CAM_IN_B1",
+      "role": "CAM_IN_B1",
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "bbox_center"
+    },
+    {
+      "componentId": "CAM_EX_B1",
+      "glbNodeName": "CAM_EX_B1",
+      "role": "CAM_EX_B1",
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "bbox_center"
+    },
+    {
+      "componentId": "CAM_IN_B2",
+      "glbNodeName": "CAM_IN_B2",
+      "role": "CAM_IN_B2",
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "bbox_center"
+    },
+    {
+      "componentId": "CAM_EX_B2",
+      "glbNodeName": "CAM_EX_B2",
+      "role": "CAM_EX_B2",
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "bbox_center"
+    },
+    {
+      "componentId": "PISTON_01",
+      "glbNodeName": "PISTON_01",
+      "role": "PISTON",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_01",
+      "glbNodeName": "CONROD_01",
+      "role": "CONROD",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "PISTON_01",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_01",
+      "glbNodeName": "VALVE_IN_01",
+      "role": "VALVE_IN",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_01",
+      "glbNodeName": "VALVE_EX_01",
+      "role": "VALVE_EX",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_01",
+      "glbNodeName": "RUNNER_IN_01",
+      "role": "RUNNER_IN",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_01",
+      "glbNodeName": "RUNNER_EX_01",
+      "role": "RUNNER_EX",
+      "cylIndex": 0,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "PISTON_02",
+      "glbNodeName": "PISTON_02",
+      "role": "PISTON",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_02",
+      "glbNodeName": "CONROD_02",
+      "role": "CONROD",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "PISTON_02",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_02",
+      "glbNodeName": "VALVE_IN_02",
+      "role": "VALVE_IN",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_02",
+      "glbNodeName": "VALVE_EX_02",
+      "role": "VALVE_EX",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_02",
+      "glbNodeName": "RUNNER_IN_02",
+      "role": "RUNNER_IN",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_02",
+      "glbNodeName": "RUNNER_EX_02",
+      "role": "RUNNER_EX",
+      "cylIndex": 1,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "PISTON_03",
+      "glbNodeName": "PISTON_03",
+      "role": "PISTON",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_03",
+      "glbNodeName": "CONROD_03",
+      "role": "CONROD",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "PISTON_03",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_03",
+      "glbNodeName": "VALVE_IN_03",
+      "role": "VALVE_IN",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_03",
+      "glbNodeName": "VALVE_EX_03",
+      "role": "VALVE_EX",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_03",
+      "glbNodeName": "RUNNER_IN_03",
+      "role": "RUNNER_IN",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_03",
+      "glbNodeName": "RUNNER_EX_03",
+      "role": "RUNNER_EX",
+      "cylIndex": 2,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "PISTON_04",
+      "glbNodeName": "PISTON_04",
+      "role": "PISTON",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_04",
+      "glbNodeName": "CONROD_04",
+      "role": "CONROD",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "PISTON_04",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_04",
+      "glbNodeName": "VALVE_IN_04",
+      "role": "VALVE_IN",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_04",
+      "glbNodeName": "VALVE_EX_04",
+      "role": "VALVE_EX",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_04",
+      "glbNodeName": "RUNNER_IN_04",
+      "role": "RUNNER_IN",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_04",
+      "glbNodeName": "RUNNER_EX_04",
+      "role": "RUNNER_EX",
+      "cylIndex": 3,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "PISTON_05",
+      "glbNodeName": "PISTON_05",
+      "role": "PISTON",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_05",
+      "glbNodeName": "CONROD_05",
+      "role": "CONROD",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "PISTON_05",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_05",
+      "glbNodeName": "VALVE_IN_05",
+      "role": "VALVE_IN",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_05",
+      "glbNodeName": "VALVE_EX_05",
+      "role": "VALVE_EX",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_05",
+      "glbNodeName": "RUNNER_IN_05",
+      "role": "RUNNER_IN",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_05",
+      "glbNodeName": "RUNNER_EX_05",
+      "role": "RUNNER_EX",
+      "cylIndex": 4,
+      "bankIndex": 1,
+      "parentComponentId": "BLK_HEAD_B2",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "PISTON_06",
+      "glbNodeName": "PISTON_06",
+      "role": "PISTON",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_BLOCK",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "CONROD_06",
+      "glbNodeName": "CONROD_06",
+      "role": "CONROD",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "PISTON_06",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_IN_06",
+      "glbNodeName": "VALVE_IN_06",
+      "role": "VALVE_IN",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "VALVE_EX_06",
+      "glbNodeName": "VALVE_EX_06",
+      "role": "VALVE_EX",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_IN_06",
+      "glbNodeName": "RUNNER_IN_06",
+      "role": "RUNNER_IN",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    },
+    {
+      "componentId": "RUNNER_EX_06",
+      "glbNodeName": "RUNNER_EX_06",
+      "role": "RUNNER_EX",
+      "cylIndex": 5,
+      "bankIndex": 0,
+      "parentComponentId": "BLK_HEAD",
+      "pivotMode": "origin"
+    }
+  ],
+  "joints": [
+    {
+      "jointId": "j_crank_main",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "CRANK_SHAFT",
+      "anchorEngineM": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_flywheel",
+      "jointType": "rigid",
+      "parentComponentId": "CRANK_SHAFT",
+      "childComponentId": "FLYWHEEL",
+      "anchorEngineM": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_bal_l",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "BALANCER_L",
+      "anchorEngineM": [
+        -0.085,
+        0.04,
+        0.0
+      ],
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_cam_in_b1",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "CAM_IN_B1",
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_cam_ex_b1",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "CAM_EX_B1",
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_cam_in_b2",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "CAM_IN_B2",
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_cam_ex_b2",
+      "jointType": "revolute",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "CAM_EX_B2",
+      "axisEngine": [
+        0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "jointId": "j_piston_01",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_01",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_01",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_01",
+      "childComponentId": "CONROD_01",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_01",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_IN_01",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_01",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_EX_01",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_piston_02",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_02",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_02",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_02",
+      "childComponentId": "CONROD_02",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_02",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_IN_02",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_02",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_EX_02",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_piston_03",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_03",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_03",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_03",
+      "childComponentId": "CONROD_03",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_03",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_IN_03",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_03",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_EX_03",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_piston_04",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_04",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_04",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_04",
+      "childComponentId": "CONROD_04",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_04",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_IN_04",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_04",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_EX_04",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_piston_05",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_05",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_05",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_05",
+      "childComponentId": "CONROD_05",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_05",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_IN_05",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_05",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD_B2",
+      "childComponentId": "VALVE_EX_05",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_piston_06",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_BLOCK",
+      "childComponentId": "PISTON_06",
+      "axisEngine": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_conrod_06",
+      "jointType": "revolute",
+      "parentComponentId": "PISTON_06",
+      "childComponentId": "CONROD_06",
+      "axisEngine": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "jointId": "j_valve_in_06",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_IN_06",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "jointId": "j_valve_ex_06",
+      "jointType": "prismatic",
+      "parentComponentId": "BLK_HEAD",
+      "childComponentId": "VALVE_EX_06",
+      "axisEngine": [
+        0.0,
+        -1.0,
+        0.0
+      ]
+    }
+  ],
+  "physicsBindings": [
+    {
+      "bindingId": "b_crank_rot",
+      "readOnly": true,
+      "targetComponentId": "CRANK_SHAFT",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "crank.theta",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_flywheel_rot",
+      "readOnly": true,
+      "targetComponentId": "FLYWHEEL",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "crank.theta",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_bal_l",
+      "readOnly": true,
+      "targetComponentId": "BALANCER_L",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "bm.theta_bal_L",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_cam_in_b1",
+      "readOnly": true,
+      "targetComponentId": "CAM_IN_B1",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "aux.cam_rad",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_cam_ex_b1",
+      "readOnly": true,
+      "targetComponentId": "CAM_EX_B1",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "aux.cam_rad",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_cam_in_b2",
+      "readOnly": true,
+      "targetComponentId": "CAM_IN_B2",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "aux.cam_rad",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_cam_ex_b2",
+      "readOnly": true,
+      "targetComponentId": "CAM_EX_B2",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "aux.cam_rad",
+      "scale": -1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_01",
+      "readOnly": true,
+      "targetComponentId": "PISTON_01",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[0].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_01",
+      "readOnly": true,
+      "targetComponentId": "CONROD_01",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[0].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_01",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_01",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[0].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_01",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_01",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[0].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_02",
+      "readOnly": true,
+      "targetComponentId": "PISTON_02",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[1].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_02",
+      "readOnly": true,
+      "targetComponentId": "CONROD_02",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[1].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_02",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_02",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[1].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_02",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_02",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[1].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_03",
+      "readOnly": true,
+      "targetComponentId": "PISTON_03",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[2].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_03",
+      "readOnly": true,
+      "targetComponentId": "CONROD_03",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[2].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_03",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_03",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[2].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_03",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_03",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[2].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_04",
+      "readOnly": true,
+      "targetComponentId": "PISTON_04",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[3].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_04",
+      "readOnly": true,
+      "targetComponentId": "CONROD_04",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[3].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_04",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_04",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[3].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_04",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_04",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[3].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_05",
+      "readOnly": true,
+      "targetComponentId": "PISTON_05",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[4].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_05",
+      "readOnly": true,
+      "targetComponentId": "CONROD_05",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[4].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_05",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_05",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[4].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_05",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_05",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[4].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_piston_06",
+      "readOnly": true,
+      "targetComponentId": "PISTON_06",
+      "targetProperty": "position.y",
+      "sourceChannel": "pose[5].y_piston",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_conrod_06",
+      "readOnly": true,
+      "targetComponentId": "CONROD_06",
+      "targetProperty": "rotation.z",
+      "sourceChannel": "pose[5].phi_conrod",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_in_06",
+      "readOnly": true,
+      "targetComponentId": "VALVE_IN_06",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[5].lift_in",
+      "scale": 1.0,
+      "offset": 0.0
+    },
+    {
+      "bindingId": "b_valve_ex_06",
+      "readOnly": true,
+      "targetComponentId": "VALVE_EX_06",
+      "targetProperty": "stemVector.lift",
+      "sourceChannel": "pose[5].lift_ex",
+      "scale": 1.0,
+      "offset": 0.0
+    }
+  ],
+  "shaderHooks": {
+    "thermalHooks": [
+      {
+        "componentId": "BLK_BLOCK",
+        "sourceTempChannel": "t_block_K",
+        "coldK": 330.0,
+        "hotK": 420.0,
+        "emissiveRgb": [
+          0.85,
+          0.25,
+          0.05
+        ]
+      },
+      {
+        "componentId": "BLK_HEAD",
+        "sourceTempChannel": "t_head_K",
+        "coldK": 375.0,
+        "hotK": 450.0,
+        "emissiveRgb": [
+          0.85,
+          0.15,
+          0.02
+        ]
+      }
+    ],
+    "chamberFxHooks": [],
+    "runnerWave1D": {
+      "mode": "emissive",
+      "intakeScaleKpa": 25.0,
+      "exhaustScaleKpa": 140.0,
+      "flipIntake": false,
+      "flipExhaust": false,
+      "centerlinesCad": {}
+    }
+  }
+}

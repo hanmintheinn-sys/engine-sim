@@ -343,9 +343,18 @@ def build_registry_doc(asset_id, profile_id, glb_uri, glb_sha256, source_frame, 
             {"bindingId": "b_cam_in_b1", "readOnly": True, "targetComponentId": "CAM_IN_B1", "targetProperty": "rotation.z", "sourceChannel": "aux.cam_rad", "scale": -1.0, "offset": 0.0},
             {"bindingId": "b_cam_ex_b1", "readOnly": True, "targetComponentId": "CAM_EX_B1", "targetProperty": "rotation.z", "sourceChannel": "aux.cam_rad", "scale": -1.0, "offset": 0.0},
         ])
-    elif tag == "v6":
+    elif any(abs(c["bank"]) > 1e-6 for c in cyls):
+        if tag == "v6":
+            components.append(
+                {"componentId": "BALANCER_L",  "glbNodeName": "BALANCER_L",  "role": "BALANCER_L",  "parentComponentId": "BLK_BLOCK", "pivotMode": "explicit_local", "explicitPivotEngineM": [-0.085, 0.040, 0.0]}
+            )
+            joints.append(
+                {"jointId": "j_bal_l", "jointType": "revolute", "parentComponentId": "BLK_BLOCK", "childComponentId": "BALANCER_L", "anchorEngineM": [-0.085, 0.040, 0.0], "axisEngine": [0.0, 0.0, -1.0]}
+            )
+            bindings.append(
+                {"bindingId": "b_bal_l", "readOnly": True, "targetComponentId": "BALANCER_L", "targetProperty": "rotation.z", "sourceChannel": "bm.theta_bal_L", "scale": -1.0, "offset": 0.0}
+            )
         components.extend([
-            {"componentId": "BALANCER_L",  "glbNodeName": "BALANCER_L",  "role": "BALANCER_L",  "parentComponentId": "BLK_BLOCK", "pivotMode": "explicit_local", "explicitPivotEngineM": [-0.085, 0.040, 0.0]},
             {"componentId": "BLK_HEAD_B2", "glbNodeName": "BLK_HEAD_B2", "role": "BLK_HEAD_B2", "bankIndex": 1, "parentComponentId": "BLK_BLOCK", "pivotMode": "origin"},
             {"componentId": "CAM_IN_B1",   "glbNodeName": "CAM_IN_B1",   "role": "CAM_IN_B1",   "bankIndex": 0, "parentComponentId": "BLK_HEAD", "pivotMode": "bbox_center"},
             {"componentId": "CAM_EX_B1",   "glbNodeName": "CAM_EX_B1",   "role": "CAM_EX_B1",   "bankIndex": 0, "parentComponentId": "BLK_HEAD", "pivotMode": "bbox_center"},
@@ -353,14 +362,12 @@ def build_registry_doc(asset_id, profile_id, glb_uri, glb_sha256, source_frame, 
             {"componentId": "CAM_EX_B2",   "glbNodeName": "CAM_EX_B2",   "role": "CAM_EX_B2",   "bankIndex": 1, "parentComponentId": "BLK_HEAD_B2", "pivotMode": "bbox_center"},
         ])
         joints.extend([
-            {"jointId": "j_bal_l", "jointType": "revolute", "parentComponentId": "BLK_BLOCK", "childComponentId": "BALANCER_L", "anchorEngineM": [-0.085, 0.040, 0.0], "axisEngine": [0.0, 0.0, -1.0]},
             {"jointId": "j_cam_in_b1", "jointType": "revolute", "parentComponentId": "BLK_HEAD", "childComponentId": "CAM_IN_B1", "axisEngine": [0.0, 0.0, -1.0]},
             {"jointId": "j_cam_ex_b1", "jointType": "revolute", "parentComponentId": "BLK_HEAD", "childComponentId": "CAM_EX_B1", "axisEngine": [0.0, 0.0, -1.0]},
             {"jointId": "j_cam_in_b2", "jointType": "revolute", "parentComponentId": "BLK_HEAD_B2", "childComponentId": "CAM_IN_B2", "axisEngine": [0.0, 0.0, -1.0]},
             {"jointId": "j_cam_ex_b2", "jointType": "revolute", "parentComponentId": "BLK_HEAD_B2", "childComponentId": "CAM_EX_B2", "axisEngine": [0.0, 0.0, -1.0]},
         ])
         bindings.extend([
-            {"bindingId": "b_bal_l", "readOnly": True, "targetComponentId": "BALANCER_L", "targetProperty": "rotation.z", "sourceChannel": "bm.theta_bal_L", "scale": -1.0, "offset": 0.0},
             {"bindingId": "b_cam_in_b1", "readOnly": True, "targetComponentId": "CAM_IN_B1", "targetProperty": "rotation.z", "sourceChannel": "aux.cam_rad", "scale": -1.0, "offset": 0.0},
             {"bindingId": "b_cam_ex_b1", "readOnly": True, "targetComponentId": "CAM_EX_B1", "targetProperty": "rotation.z", "sourceChannel": "aux.cam_rad", "scale": -1.0, "offset": 0.0},
             {"bindingId": "b_cam_in_b2", "readOnly": True, "targetComponentId": "CAM_IN_B2", "targetProperty": "rotation.z", "sourceChannel": "aux.cam_rad", "scale": -1.0, "offset": 0.0},

@@ -1033,13 +1033,43 @@ export class GlbRigAdapter {
 
     dispose() {
         this.highlightNode(null);
+        const disposed = new Set();
         for (let i = 0; i < this._ownedDisposables.length; i++) {
-            if (this._ownedDisposables[i] && this._ownedDisposables[i].dispose) {
-                this._ownedDisposables[i].dispose();
+            const d = this._ownedDisposables[i];
+            if (d && typeof d.dispose === 'function' && !disposed.has(d)) {
+                d.dispose();
+                disposed.add(d);
             }
+        }
+        if (this.waveTex && typeof this.waveTex.dispose === 'function' && !disposed.has(this.waveTex)) {
+            this.waveTex.dispose();
+            disposed.add(this.waveTex);
         }
         this._ownedDisposables.length = 0;
         this.waveBindings.length = 0;
+        this.waveTex = null;
+        this.nodeRegistry.length = 0;
+        if (this._nodesByRawName) this._nodesByRawName.clear();
+        if (this._highlightSaved) this._highlightSaved.clear();
+        if (this.matChannels) {
+            if (Array.isArray(this.matChannels.block)) this.matChannels.block.length = 0;
+            if (Array.isArray(this.matChannels.head)) this.matChannels.head.length = 0;
+            if (Array.isArray(this.matChannels.chamberFx)) {
+                for (let k = 0; k < this.matChannels.chamberFx.length; k++) {
+                    if (Array.isArray(this.matChannels.chamberFx[k])) this.matChannels.chamberFx[k].length = 0;
+                }
+            }
+        }
+        if (this.pivots) {
+            for (const key of Object.keys(this.pivots)) {
+                const v = this.pivots[key];
+                if (Array.isArray(v)) v.fill(null);
+                else this.pivots[key] = null;
+            }
+        }
+        if (this.engineRoot && this.engineRoot.parent) {
+            this.engineRoot.parent.remove(this.engineRoot);
+        }
     }
 
     // Zero-allocation per-frame physics -> 3D rig application
