@@ -5,7 +5,7 @@
 //   - Supports V6/V8 dual-bank cams (own-centerline pivots) & DOHC/SOHC valve stem tilt
 //   - Zero per-frame heap allocations in applyPose()
 
-import { MAX_CYL, MAX_RUNNER_CELLS, WAVE_TEX_W, WAVE_TEX_H, CoordAdapter, COORD_PRESETS } from './geom_physics_mapper.js';
+import { MAX_CYL, MAX_RUNNER_CELLS, WAVE_TEX_W, WAVE_TEX_H, CoordAdapter, COORD_PRESETS , computeExhaustBlackbody } from './geom_physics_mapper.js';
 import {
     GEOMETRY_REGISTRY_SCHEMA_VERSION,
     validateGeometryRegistry,
@@ -542,6 +542,8 @@ export class GlbRigAdapter {
         this._vExDirX = new Float64Array(MAX_CYL);
         this._vExDirY = new Float64Array(MAX_CYL);
 
+        this.thermalHookBindings = [];
+        this._tmpRgb = [0.0, 0.0, 0.0];
         this.matChannels = {
             block: [],
             head: [],
@@ -854,18 +856,53 @@ export class GlbRigAdapter {
                 this.boundSummary.singles[key] = node.name;
             }
         }
+        this.thermalHookBindings.length = 0;
+        const boundHookMats = new Set();
         if (this.registry && this.registry.shaderHooks) {
             const thHooks = this.registry.shaderHooks.thermalHooks || [];
             for (let i = 0; i < thHooks.length; i++) {
                 const hook = thHooks[i];
                 const node = nodesByCompId.get(hook.componentId);
                 if (!node) continue;
-                const dst = (hook.sourceTempChannel === 't_block_K') ? this.matChannels.block : this.matChannels.head;
                 const mats = [];
                 collectMaterials(node, mats);
+                if (mats.length === 0) continue;
+                const ch = hook.sourceTempChannel || 't_head_K';
+                const dst = (ch === 't_block_K') ? this.matChannels.block : this.matChannels.head;
                 for (let m = 0; m < mats.length; m++) {
                     if (!dst.includes(mats[m])) dst.push(mats[m]);
+                    boundHookMats.add(mats[m]);
                 }
+                const rgb = Array.isArray(hook.emissiveRgb) && hook.emissiveRgb.length >= 3
+                    ? hook.emissiveRgb : [0.85, 0.18, 0.03];
+                const coldK = Number.isFinite(hook.coldK) ? hook.coldK : 375.0;
+                const hotK = Number.isFinite(hook.hotK) && hook.hotK > coldK ? hook.hotK : (coldK + 45.0);
+                this.thermalHookBindings.push({
+                    mats,
+                    sourceTempChannel: ch,
+                    coldK,
+                    invSpanK: 1.0 / (hotK - coldK),
+                    r: Number(rgb[0]) || 0.85,
+                    g: Number(rgb[1]) || 0.18,
+                    b: Number(rgb[2]) || 0.03,
+                    maxIntensity: Number.isFinite(hook.maxIntensity) ? hook.maxIntensity : 0.9,
+                    isExhaustBlackbody: (ch === 'exh_temp_K' || ch === 'exhTempK'),
+                });
+            }
+        }
+        // Fallback default head thermal ramp when head mesh has no explicit thermalHook
+        if (this.matChannels.head.length > 0) {
+            const fallbackHeadMats = this.matChannels.head.filter((m) => !boundHookMats.has(m));
+            if (fallbackHeadMats.length > 0) {
+                this.thermalHookBindings.push({
+                    mats: fallbackHeadMats,
+                    sourceTempChannel: 't_head_K',
+                    coldK: 375.0,
+                    invSpanK: 1.0 / 45.0,
+                    r: 0.85, g: 0.15, b: 0.02,
+                    maxIntensity: 0.9,
+                    isExhaustBlackbody: false,
+                });
             }
         }
 
@@ -1047,6 +1084,7 @@ export class GlbRigAdapter {
         }
         this._ownedDisposables.length = 0;
         this.waveBindings.length = 0;
+        if (this.thermalHookBindings) this.thermalHookBindings.length = 0;
         this.waveTex = null;
         this.nodeRegistry.length = 0;
         if (this._nodesByRawName) this._nodesByRawName.clear();
@@ -1122,12 +1160,23 @@ export class GlbRigAdapter {
             if (chMats.length > 0) {
                 const glow = Math.max(0.0, Math.min(2.0, (mapper.tCylK[k] - 750.0) / 1400.0));
                 const spark = mapper.sparkOn[k] ? 1.8 : 0.0;
+                const inj = mapper.injOn[k] ? 0.55 : 0.0;
                 for (let m = 0; m < chMats.length; m++) {
                     const mat = chMats[m];
                     if (mat.emissive && !this._highlightSaved.has(mat)) {
-                        if (spark > 0) mat.emissive.setRGB(0.55, 0.85, 1.0);
-                        else mat.emissive.setRGB(1.0, 0.45, 0.08);
-                        mat.emissiveIntensity = Math.max(glow, spark);
+                        if (spark > 0) {
+                            mat.emissive.setRGB(0.55, 0.85, 1.0);
+                            mat.emissiveIntensity = Math.max(glow, spark);
+                        } else if (glow > 0.05) {
+                            mat.emissive.setRGB(1.0, 0.45, 0.08);
+                            mat.emissiveIntensity = glow;
+                        } else if (inj > 0) {
+                            mat.emissive.setRGB(0.18, 0.72, 1.0);
+                            mat.emissiveIntensity = inj;
+                        } else {
+                            mat.emissive.setRGB(0.0, 0.0, 0.0);
+                            mat.emissiveIntensity = 0.0;
+                        }
                     }
                 }
             }
@@ -1147,12 +1196,26 @@ export class GlbRigAdapter {
             }
         }
 
-        const headHot = Math.max(0.0, Math.min(1.0, (mapper.tHeadK - 375.0) / 45.0));
-        for (let m = 0; m < this.matChannels.head.length; m++) {
-            const mat = this.matChannels.head[m];
-            if (mat.emissive && !this._highlightSaved.has(mat)) {
-                mat.emissive.setRGB(0.85, 0.15, 0.02);
-                mat.emissiveIntensity = headHot * 0.9;
+        const tmpRgb = this._tmpRgb;
+        for (let h = 0; h < this.thermalHookBindings.length; h++) {
+            const hb = this.thermalHookBindings[h];
+            const tempK = mapper.getTempChannelK(hb.sourceTempChannel);
+            let r, g, b, inten;
+            if (hb.isExhaustBlackbody) {
+                inten = computeExhaustBlackbody(tempK, tmpRgb);
+                r = tmpRgb[0]; g = tmpRgb[1]; b = tmpRgb[2];
+            } else {
+                const u = Math.max(0.0, Math.min(1.0, (tempK - hb.coldK) * hb.invSpanK));
+                r = hb.r; g = hb.g; b = hb.b;
+                inten = u * hb.maxIntensity;
+            }
+            const mats = hb.mats;
+            for (let m = 0; m < mats.length; m++) {
+                const mat = mats[m];
+                if (mat.emissive && !this._highlightSaved.has(mat)) {
+                    mat.emissive.setRGB(r, g, b);
+                    mat.emissiveIntensity = inten;
+                }
             }
         }
     }

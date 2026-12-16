@@ -8,7 +8,7 @@ import {
 } from './engine_spec_loader.js';
 /* === HMTECH_GLB_IMPORTS_BEGIN === */
 import { PhysicsStateBuffer } from './physics_state_buffer.js';
-import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper } from './geom_physics_mapper.js';
+import { CoordAdapter, COORD_PRESETS, PhysicsPoseMapper , computeExhaustBlackbody } from './geom_physics_mapper.js';
 import { parseGLB, buildThreeSceneFromGLB, verifyGlbSha256 } from './glb_loader.js';
 import { GlbRigAdapter, createDefaultManifest, normalizeManifest } from './glb_rig_adapter.js';
 import { createGlbNodeMapperUI } from './glb_node_mapper_ui.js';
@@ -1714,25 +1714,13 @@ function attachViewportControls() {
     }, { passive: false });
 }
 
+const _exhBlackbodyRgb = [0.0, 0.0, 0.0];
 function updateExhaustThermalGlow(tempK) {
     const mat = view3d.exhaustHotMat;
     if (!mat) return;
-    if (tempK < 650.0) {
-        mat.emissive.setRGB(0, 0, 0);
-        mat.emissiveIntensity = 0.0;
-    } else if (tempK < 800.0) {
-        const u = (tempK - 650.0) / 150.0;
-        mat.emissive.setRGB(0.45 * u, 0.03 * u, 0.005 * u);
-        mat.emissiveIntensity = 0.7 * u;
-    } else if (tempK < 1050.0) {
-        const u = (tempK - 800.0) / 250.0;
-        mat.emissive.setRGB(0.45 + 0.55 * u, 0.03 + 0.31 * u, 0.005 + 0.035 * u);
-        mat.emissiveIntensity = 0.7 + 1.35 * u;
-    } else {
-        const u = Math.min(1.0, (tempK - 1050.0) / 250.0);
-        mat.emissive.setRGB(1.0, 0.34 + 0.28 * u, 0.04 + 0.10 * u);
-        mat.emissiveIntensity = 2.05 + 0.65 * u;
-    }
+    const inten = computeExhaustBlackbody(tempK, _exhBlackbodyRgb);
+    mat.emissive.setRGB(_exhBlackbodyRgb[0], _exhBlackbodyRgb[1], _exhBlackbodyRgb[2]);
+    mat.emissiveIntensity = inten;
 }
 
 function updateCombustionVisual(co, k, thetaCrank, yPiston, liftIn, liftEx, pBar, tCylK, sparkNow, injNow, isDiesel, dt) {
@@ -1926,58 +1914,56 @@ function render2DFallback() {
     }
 }
 
-function update3DSceneFromPose(dt = 0.016, alpha = 1.0) {
+function update3DSceneFromPose(dt = 0.016, alpha = 1.0, skipIngest = false) {
     const pose = state.poseView;
     const wasm = state.wasm;
     if (!pose || pose.length < POSE_STRIDE || !wasm) return;
 
-    state.stateBuffer.ingestFromBridge(wasm, pose, dt);
+    if (!skipIngest) {
+        state.stateBuffer.ingestFromBridge(wasm, pose, dt);
+    }
     if (!view3d.useWebGL) {
         render2DFallback();
         return;
     }
 
     const sample = state.stateBuffer.sampleInterpolated(alpha);
-    glbState.mapper.updateFromSample(sample, wasm, dt);
+    const m = glbState.mapper;
+    m.updateFromSample(sample, wasm, dt);
 
     const p5c = isPhase5C();
     const isDiesel = isDieselActive();
-    const thetaCrank = Number.isFinite(sample.thetaCrankUnwrapped) ? sample.thetaCrankUnwrapped : glbState.mapper.thetaCrank;
-    const rpm = sample.rpm;
-    const turboRpm = sample.turboRpm;
+    const thetaCrank = m.thetaCrank;
+    const rpm = m.rpm;
 
+    // Unified read-only PhysicsPoseMapper transforms (identical to GlbRigAdapter)
     if (view3d.crankGroup) {
-        view3d.crankGroup.rotation.z = -thetaCrank;
+        view3d.crankGroup.rotation.z = m.crankRotZ;
     }
     if (view3d.camTriggerGroup) {
-        view3d.camTriggerGroup.rotation.z = -0.5 * thetaCrank;
+        view3d.camTriggerGroup.rotation.z = m.camRotZ;
     }
     if (view3d.idlerPulleyGroup) {
-        view3d.idlerPulleyGroup.rotation.z = -thetaCrank * (0.036 / 0.025);
+        view3d.idlerPulleyGroup.rotation.z = m.idlerRotZ;
     }
     if (view3d.acPulleyGroup) {
-        view3d.acPulleyGroup.rotation.z = -thetaCrank * 1.2;
+        view3d.acPulleyGroup.rotation.z = m.acPulleyRotZ;
     }
     if (procTextures.belt) {
-        procTextures.belt.offset.x = (thetaCrank * 0.22) % 1.0;
+        procTextures.belt.offset.x = m.beltOffsetU;
     }
 
-    // A/C Electromagnetic Clutch visual pull-in & lockup
-    const acEngaged = p5c ? (wasm._wasm_cl_get_ac_engaged() === 1) : false;
+    // A/C Electromagnetic Clutch visual pull-in & lockup (read-only from PhysicsPoseMapper)
+    const acEngaged = m.acEngaged === 1;
     if (view3d.acClutchGroup) {
-        if (acEngaged) {
-            view3d.acClutchAngle = -thetaCrank * 1.2;
-            view3d.acClutchGroup.position.z += ((view3d.acClutchZBase - 0.0028) - view3d.acClutchGroup.position.z) * 0.35;
-        } else {
-            view3d.acClutchGroup.position.z += (view3d.acClutchZBase - view3d.acClutchGroup.position.z) * 0.25;
-        }
-        view3d.acClutchGroup.rotation.z = view3d.acClutchAngle;
+        view3d.acClutchGroup.position.z = (view3d.acClutchZBase || 0.0) + m.acClutchAxialZ;
+        view3d.acClutchGroup.rotation.z = m.acClutchRotZ;
     }
     if (view3d.acCoilMat) {
         view3d.acCoilMat.emissiveIntensity = acEngaged ? 1.4 : 0.0;
     }
 
-    // CKP / CMP pickup probe activity LEDs
+    // CKP / CMP pickup probe activity LEDs (pure read-only angle/RPM indicators)
     if (view3d.ckpProbeMat) {
         const toothPulse = Math.abs(Math.sin(thetaCrank * 30.0));
         view3d.ckpProbeMat.emissiveIntensity = rpm > 20 ? (0.35 + 1.15 * toothPulse) : 0.15;
@@ -1987,22 +1973,21 @@ function update3DSceneFromPose(dt = 0.016, alpha = 1.0) {
         view3d.cmpProbeMat.emissiveIntensity = rpm > 20 ? camPulse : 0.15;
     }
 
-    // Turbocharger wheels spin proportionally to turbo speed
-    view3d.turboAngle -= (turboRpm * Math.PI / 30.0) * Math.min(0.05, dt) * 0.08;
-    if (view3d.turboTurbineWheel) view3d.turboTurbineWheel.rotation.z = view3d.turboAngle;
-    if (view3d.turboCompWheel) view3d.turboCompWheel.rotation.z = view3d.turboAngle;
+    // Turbocharger wheels driven strictly by PhysicsPoseMapper (wrap-safe interpolated)
+    if (view3d.turboTurbineWheel) view3d.turboTurbineWheel.rotation.z = m.turboRotZ;
+    if (view3d.turboCompWheel) view3d.turboCompWheel.rotation.z = m.turboRotZ;
 
-    // Update each cylinder's piston, rod, valves, spark, injector spray, and gas glow from Layer 5 sample
+    // Update each cylinder's piston, rod, valves, spark, injector spray, and gas glow from unified PhysicsPoseMapper
     for (let k = 0; k < view3d.cylObjects.length; k++) {
         const co = view3d.cylObjects[k];
-        const yPiston = sample.pistonY[k];
-        const phiRod = sample.rodAngleZ[k];
-        const liftIn = sample.valveInLift[k];
-        const liftEx = sample.valveExLift[k];
-        const pBar = sample.pCylBar[k];
-        const tCylK = sample.tCylK[k];
-        const sparkNow = sample.sparkOn[k] > 0;
-        const injNow = sample.injOn[k] > 0;
+        const yPiston = m.pistonY[k];
+        const phiRod = m.rodAngleZ[k];
+        const liftIn = m.valveInLift[k];
+        const liftEx = m.valveExLift[k];
+        const pBar = m.pCylBar[k];
+        const tCylK = m.tCylK[k];
+        const sparkNow = m.sparkOn[k] > 0;
+        const injNow = m.injOn[k] > 0;
 
         co.pistonGroup.position.y = yPiston;
         co.rodPivot.position.y = yPiston;
@@ -2012,8 +1997,8 @@ function update3DSceneFromPose(dt = 0.016, alpha = 1.0) {
         updateCombustionVisual(co, k, thetaCrank, yPiston, liftIn, liftEx, pBar, tCylK, sparkNow, injNow, isDiesel, dt);
     }
 
-    // Thermal Blackbody Glow & Telemetry for Exhaust + Smoke
-    const exhTempK = p5c ? wasm._wasm_cl_get_exh_temp_k() : (330.0 + Math.min(760.0, rpm * 0.11 + turboRpm * 0.002));
+    // Thermal Blackbody Glow & Telemetry for Exhaust + Smoke (from interpolated snapshot)
+    const exhTempK = m.exhTempK;
     const exhMdot = p5c ? wasm._wasm_cl_get_exh_mdot_kgs() : (0.004 + rpm * 0.000018);
     const opacityPct = p5c ? wasm._wasm_get_opacity_pct() : 0.0;
     const blackFrac = p5c ? wasm._wasm_cl_get_extra_telem(2) : 0.0;
@@ -3571,7 +3556,7 @@ function tick(nowMs) {
         }
     }
 
-    update3DSceneFromPose(frameDt || 0.016, alpha);
+    update3DSceneFromPose(frameDt || 0.016, alpha, true);
     updateTelemetryUI(executed);
     requestAnimationFrame(tick);
 }

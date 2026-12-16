@@ -482,6 +482,12 @@ export class PhysicsStateBuffer {
         c.balMode = (snap.balMode ?? 0) | 0;
         c.balActive = (snap.balActive ?? 0) | 0;
         c.hasC99Bm = Boolean(snap.hasC99Bm);
+        if (snap.tCoolantK !== undefined) c.tCoolantK = Number(snap.tCoolantK);
+        if (snap.tHeadK !== undefined) c.tHeadK = Number(snap.tHeadK);
+        if (snap.tBlockK !== undefined) c.tBlockK = Number(snap.tBlockK);
+        if (snap.tOilK !== undefined) c.tOilK = Number(snap.tOilK);
+        if (snap.exhTempK !== undefined) c.exhTempK = Number(snap.exhTempK);
+        if (snap.opacityPct !== undefined) c.opacityPct = Number(snap.opacityPct);
         c.acEngaged = (snap.acEngaged ?? 0) | 0;
         c.knockFlag = (snap.knockFlag ?? 0) | 0;
         c.milOn = (snap.milOn ?? 0) | 0;

@@ -117,7 +117,7 @@ M1_UNIT_OBJS := $(patsubst %,$(BUILD_DIR)/%.o,$(M1_UNIT_NAMES))
 M1_UNIT_BINS := $(patsubst %,$(BUILD_DIR)/%,$(M1_UNIT_NAMES))
 ACTUATOR_OBJ := $(BUILD_DIR)/actuator/actuator_core.o
 
-.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all test_m3_c test_m3 test_m3_all test_m4_m5 test_m5_all test_m6 test_factory test_m6_all
+.PHONY: all test test_ke test_3a test_4a test_4b test_5c test_ws_a test_ws_b server test_server audit wasm test_wasm clean test_audio test_m1_units test_m1_all test_m2_c test_m2 test_m2_all test_m3_c test_m3 test_m3_all test_m4_m5 test_m5_all test_m6 test_factory test_m6_all test_m7 test_m7_all
 
 all: $(TEST_P_BIN) $(TEST_T_BIN) $(TEST_K_BIN) $(TEST_E_BIN) $(TEST_3A_BIN) $(TEST_4A_BIN) $(TEST_4B_BIN) $(TEST_5C_BIN) $(TEST_M2_BIN) $(TEST_M3_BIN)
 
@@ -427,3 +427,8 @@ test_factory:
 	node web/factory/tests/test_factory_gate.mjs
 
 test_m6_all: test_m5_all test_m6 test_factory
+
+test_m7: wasm
+	node --expose-gc tests/test_render_zero_physics.mjs
+
+test_m7_all: test_m6_all test_m7

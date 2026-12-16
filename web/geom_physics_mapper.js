@@ -114,6 +114,31 @@ export class CoordAdapter {
     }
 }
 
+// Shared zero-allocation exhaust/manifold blackbody ramp (returns emissiveIntensity)
+export function computeExhaustBlackbody(tempK, outRgb) {
+    const T = Number.isFinite(tempK) ? tempK : 300.0;
+    if (T < 650.0) {
+        outRgb[0] = 0.0; outRgb[1] = 0.0; outRgb[2] = 0.0;
+        return 0.0;
+    } else if (T < 800.0) {
+        const u = (T - 650.0) / 150.0;
+        outRgb[0] = 0.45 * u; outRgb[1] = 0.03 * u; outRgb[2] = 0.005 * u;
+        return 0.7 * u;
+    } else if (T < 1050.0) {
+        const u = (T - 800.0) / 250.0;
+        outRgb[0] = 0.45 + 0.55 * u;
+        outRgb[1] = 0.03 + 0.31 * u;
+        outRgb[2] = 0.005 + 0.035 * u;
+        return 0.7 + 1.35 * u;
+    } else {
+        const u = Math.min(1.0, (T - 1050.0) / 250.0);
+        outRgb[0] = 1.0;
+        outRgb[1] = 0.34 + 0.28 * u;
+        outRgb[2] = 0.04 + 0.10 * u;
+        return 2.05 + 0.65 * u;
+    }
+}
+
 export class PhysicsPoseMapper {
     constructor() {
         // Engine geometry spec (populated from Physics Core bridge)
@@ -426,7 +451,9 @@ export class PhysicsPoseMapper {
 
         const beLx = e + L * Math.sin(phi);
         const beLy = yP - L * Math.cos(phi);
-        const err = Math.hypot(beLx - cpLx, beLy - cpLy);
+        const dx = beLx - cpLx;
+        const dy = beLy - cpLy;
+        const err = Math.sqrt(dx * dx + dy * dy);
         this.closureErrM[k] = err;
         return err > maxErr ? err : maxErr;
     }
@@ -435,6 +462,54 @@ export class PhysicsPoseMapper {
      * Read-only update from Layer 5 interpolated sample produced by PhysicsStateBuffer.
      * Zero per-frame allocations.
      */
+    // Zero-alloc Smi-only joint solver & optional exact mid-frame closure (no Float64 args/return)
+    _solveAndComputeCylJoints(k, exactMid) {
+        const r = this.crankRM;
+        const L = this.conrodLM;
+        const e = this.ePinM;
+
+        const thK = this.thetaCrank + this.pinPhase[k] - this.bankAngle[k];
+        const cpLx = r * Math.sin(thK);
+        const cpLy = r * Math.cos(thK);
+        this.crankPinLocalX[k] = cpLx;
+        this.crankPinLocalY[k] = cpLy;
+
+        let yP, phi, beLx, beLy;
+        if (exactMid === 1) {
+            const sRaw = (cpLx - e) / L;
+            const sinPhi = sRaw > 0.999999 ? 0.999999 : (sRaw < -0.999999 ? -0.999999 : sRaw);
+            const cosPhi = Math.sqrt(1.0 - sinPhi * sinPhi);
+            phi = Math.asin(sinPhi);
+            yP = cpLy + L * cosPhi;
+            this.pistonY[k] = yP;
+            this.rodAngleZ[k] = phi;
+            beLx = e + L * sinPhi;
+            beLy = yP - L * cosPhi;
+        } else {
+            yP = this.pistonY[k];
+            phi = this.rodAngleZ[k];
+            beLx = e + L * Math.sin(phi);
+            beLy = yP - L * Math.cos(phi);
+        }
+
+        const cb = this.bankCos[k];
+        const sb = this.bankSin[k];
+        const zK = this.zPos[k];
+        this.crankPinWorldX[k] = cpLx * cb + cpLy * sb;
+        this.crankPinWorldY[k] = -cpLx * sb + cpLy * cb;
+        this.crankPinWorldZ[k] = zK;
+
+        this.wristPinWorldX[k] = e * cb + yP * sb;
+        this.wristPinWorldY[k] = -e * sb + yP * cb;
+        this.wristPinWorldZ[k] = zK;
+
+        const dx = beLx - cpLx;
+        const dy = beLy - cpLy;
+        const err = Math.sqrt(dx * dx + dy * dy);
+        this.closureErrM[k] = err;
+        if (err > this.maxClosureErrM) this.maxClosureErrM = err;
+    }
+
     updateFromSample(sample, bridge = null, _dt = 0.016) {
         if (!sample || !sample.valid) return this;
         const n = this.nCyl;
@@ -490,12 +565,14 @@ export class PhysicsPoseMapper {
         this.balMode = sample.balMode | 0;
         this.balActive = sample.balActive | 0;
 
-        let maxErr = 0.0;
+        const alpha = Number.isFinite(sample.alpha) ? sample.alpha : 1.0;
+        const exactMid = (alpha > 1e-9 && alpha < 0.999999999 &&
+            this.crankRM > 0.0 && this.conrodLM > this.crankRM) ? 1 : 0;
+
+        this.maxClosureErrM = 0.0;
         for (let k = 0; k < n; k++) {
-            const yP = sample.pistonY[k];
-            const phi = sample.rodAngleZ[k];
-            this.pistonY[k] = yP;
-            this.rodAngleZ[k] = phi;
+            this.pistonY[k] = sample.pistonY[k];
+            this.rodAngleZ[k] = sample.rodAngleZ[k];
             this.valveInLift[k] = sample.valveInLift[k];
             this.valveExLift[k] = sample.valveExLift[k];
             this.pCylBar[k] = sample.pCylBar[k];
@@ -504,14 +581,25 @@ export class PhysicsPoseMapper {
             this.injOn[k] = sample.injOn[k];
             this.runnerInPa[k] = sample.runnerInPa[k];
             this.runnerExPa[k] = sample.runnerExPa[k];
-            maxErr = this._computeCylJoints(k, theta, yP, phi, maxErr);
+            this._solveAndComputeCylJoints(k, exactMid);
         }
-        this.maxClosureErrM = maxErr;
         if (bridge) {
             this._updateRunnerWaveCells(bridge);
             this.packWaveTextureRgba();
         }
         return this;
+    }
+
+    getTempChannelK(channelName) {
+        switch (channelName) {
+            case 't_block_K':   return this.tBlockK;
+            case 't_head_K':    return this.tHeadK;
+            case 't_coolant_K': return this.tCoolantK;
+            case 't_oil_K':     return this.tOilK;
+            case 'exh_temp_K':
+            case 'exhTempK':    return this.exhTempK;
+            default:            return this.tHeadK;
+        }
     }
 
     updateFromStateBuffer(stateBuffer, alpha = 1.0, bridge = null) {
