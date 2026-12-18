@@ -2,3 +2,13 @@ build/
 *.o
 /tmp/
 __pycache__/
+# Build & temp artifacts
+_site/
+*.d
+*.a
+tests/.tmp_*
+.DS_Store
+
+# Keep prebuilt deterministic WASM bundle tracked for GitHub Pages
+!web/engine_core.wasm
+!web/engine_core.mjs
