@@ -3032,16 +3032,29 @@ function updateTelemetryUI(executedSteps) {
     ui.gTurbo.textContent = Math.round(turboRpm).toLocaleString();
     ui.barTurbo.style.width = `${Math.min(100, Math.max(0, (turboRpm / 180000) * 100))}%`;
 
-    ui.gTps.textContent = `${tpsPct.toFixed(1)}%`;
-    ui.barTps.style.width = `${Math.min(100, Math.max(0, tpsPct))}%`;
-    if (wasm._wasm_cl_get_dbw) {
-        const appPct = wasm._wasm_cl_get_dbw(0) * 100.0;
-        const tgtPct = wasm._wasm_cl_get_dbw(1) * 100.0;
-        const duty = wasm._wasm_cl_get_dbw(2);
-        const chain = `APP ${appPct.toFixed(0)}% → ETC tgt ${tgtPct.toFixed(0)}% → TPS ${tpsPct.toFixed(0)}%`;
-        if (ui.gEtc) ui.gEtc.textContent = `${chain} · duty ${duty >= 0 ? '+' : ''}${duty.toFixed(2)}`;
-        if (ui.dbwDiag) {
-            ui.dbwDiag.textContent = `${chain} · APP ${wasm._wasm_cl_get_dbw(4).toFixed(2)}/${wasm._wasm_cl_get_dbw(5).toFixed(2)} V · TPS ${wasm._wasm_cl_get_dbw(6).toFixed(2)}/${wasm._wasm_cl_get_dbw(7).toFixed(2)} V`;
+    const diesel = isDieselActive();
+    const hasDbw = typeof wasm._wasm_cl_get_dbw === 'function';
+    const appPct = hasDbw ? (wasm._wasm_cl_get_dbw(0) * 100.0) : (state.pedal * 100.0);
+    const barPct = diesel ? appPct : tpsPct;
+    const lblTps = ui.lblTps || (ui.lblTps = document.getElementById('lbl-tps'));
+    if (lblTps) lblTps.textContent = diesel ? 'Accelerator (APP)' : 'Throttle (TPS)';
+    ui.gTps.textContent = `${barPct.toFixed(1)}%`;
+    ui.barTps.style.width = `${Math.min(100, Math.max(0, barPct))}%`;
+    if (hasDbw) {
+        if (diesel) {
+            const gov = `APP ${appPct.toFixed(0)}% → Rail ${pInjBar.toFixed(0)} bar · Inj ${injMs.toFixed(2)} ms`;
+            if (ui.gEtc) ui.gEtc.textContent = `${gov} (Unthrottled)`;
+            if (ui.dbwDiag) {
+                ui.dbwDiag.textContent = `${gov} · APP ${wasm._wasm_cl_get_dbw(4).toFixed(2)}/${wasm._wasm_cl_get_dbw(5).toFixed(2)} V · Intake 100%`;
+            }
+        } else {
+            const tgtPct = wasm._wasm_cl_get_dbw(1) * 100.0;
+            const duty = wasm._wasm_cl_get_dbw(2);
+            const chain = `APP ${appPct.toFixed(0)}% → ETC tgt ${tgtPct.toFixed(0)}% → TPS ${tpsPct.toFixed(0)}%`;
+            if (ui.gEtc) ui.gEtc.textContent = `${chain} · duty ${duty >= 0 ? '+' : ''}${duty.toFixed(2)}`;
+            if (ui.dbwDiag) {
+                ui.dbwDiag.textContent = `${chain} · APP ${wasm._wasm_cl_get_dbw(4).toFixed(2)}/${wasm._wasm_cl_get_dbw(5).toFixed(2)} V · TPS ${wasm._wasm_cl_get_dbw(6).toFixed(2)}/${wasm._wasm_cl_get_dbw(7).toFixed(2)} V`;
+            }
         }
     }
 

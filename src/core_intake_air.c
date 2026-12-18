@@ -187,34 +187,61 @@ void core_intake_step(IntakeAirState *st, const IntakeSocketIn *in, double dt_s)
     double clog = ia_clamp(c->filter_clog_frac, 0.0, 0.99);
     double k_filt = c->filter_k_clean / ((1.0 - clog) * (1.0 - clog));
 
-    int sub = 4;
+    int sub = 8;
     double dt_sub = dt_s / (double)sub;
-    double m_th = 0.0, m_id = 0.0, m_lk = 0.0, m_maf = 0.0;
-    double dp_f = 0.0, dp_p = 0.0, p_pre = p_amb;
+    double sum_m_th = 0.0, sum_m_id = 0.0, sum_m_lk = 0.0;
+    double sum_dp_f = 0.0, sum_dp_p = 0.0, sum_p_pre = 0.0;
+    double k_tot = k_filt + c->pipe_k_loss;
 
     for (int s = 0; s < sub; s++) {
-        /* Estimate pre-throttle pressure from previous/trial flow */
-        double m_est = core_intake_orifice_mdot(c->throt_cd, A_throt, p_amb, T_amb, st->p_man_pa)
-                     + core_intake_orifice_mdot(c->iacv_cd,  A_idle,  p_amb, T_amb, st->p_man_pa);
-        dp_f = k_filt * m_est * m_est;
-        dp_p = c->pipe_k_loss * m_est * m_est;
-        if (dp_f + dp_p > 0.65 * p_amb) {
-            double sc = (0.65 * p_amb) / (dp_f + dp_p);
-            dp_f *= sc; dp_p *= sc;
+        /* Solve series filter/pipe loss + throttle/IACV orifice consistently:
+         * p_amb - p_pre = (k_filt + pipe_k_loss) * m(p_pre, p_man)^2
+         * Avoids predictor overshoot/vacuum lock on large/unthrottled bores. */
+        double p_pre_s = p_amb;
+        double dp_f_s = 0.0, dp_p_s = 0.0;
+        if (st->p_man_pa < p_amb && k_tot > 0.0) {
+            double p_floor = 0.35 * p_amb;
+            double p_lo = (st->p_man_pa > p_floor) ? st->p_man_pa : p_floor;
+            double p_hi = p_amb;
+            for (int it = 0; it < 10; it++) {
+                double p_mid = 0.5 * (p_lo + p_hi);
+                double m_mid = core_intake_orifice_mdot(c->throt_cd, A_throt, p_mid, T_amb, st->p_man_pa)
+                             + core_intake_orifice_mdot(c->iacv_cd,  A_idle,  p_mid, T_amb, st->p_man_pa);
+                if (k_tot * m_mid * m_mid < (p_amb - p_mid)) {
+                    p_lo = p_mid;
+                } else {
+                    p_hi = p_mid;
+                }
+            }
+            p_pre_s = 0.5 * (p_lo + p_hi);
+            double dp_tot = p_amb - p_pre_s;
+            dp_f_s = dp_tot * (k_filt / k_tot);
+            dp_p_s = dp_tot * (c->pipe_k_loss / k_tot);
         }
-        p_pre = p_amb - dp_f - dp_p;
 
-        m_th  = core_intake_orifice_mdot(c->throt_cd, A_throt, p_pre, T_amb, st->p_man_pa);
-        m_id  = core_intake_orifice_mdot(c->iacv_cd,  A_idle,  p_pre, T_amb, st->p_man_pa);
-        m_lk  = core_intake_orifice_mdot(0.65, c->fault_vac_leak_m2, p_amb, T_amb, st->p_man_pa);
-        m_maf = m_th + m_id;
-
-        double m_tot_in = m_maf + m_lk;
+        double m_th_s = core_intake_orifice_mdot(c->throt_cd, A_throt, p_pre_s, T_amb, st->p_man_pa);
+        double m_id_s = core_intake_orifice_mdot(c->iacv_cd,  A_idle,  p_pre_s, T_amb, st->p_man_pa);
+        double m_lk_s = core_intake_orifice_mdot(0.65, c->fault_vac_leak_m2, p_amb, T_amb, st->p_man_pa);
+        double m_tot_in = m_th_s + m_id_s + m_lk_s;
         double m_eng    = (in->mdot_eng_demand_kgs > 0.0) ? in->mdot_eng_demand_kgs : 0.0;
         double dP = (IA_R_AIR * T_amb / (c->man_vol_m3 > 1e-5 ? c->man_vol_m3 : 1e-5))
                   * (m_tot_in - m_eng) * dt_sub;
         st->p_man_pa = ia_clamp(st->p_man_pa + dP, 1.0e4, p_amb * 3.5);
+
+        sum_m_th  += m_th_s;
+        sum_m_id  += m_id_s;
+        sum_m_lk  += m_lk_s;
+        sum_dp_f  += dp_f_s;
+        sum_dp_p  += dp_p_s;
+        sum_p_pre += p_pre_s;
     }
+    double m_th  = sum_m_th  / (double)sub;
+    double m_id  = sum_m_id  / (double)sub;
+    double m_lk  = sum_m_lk  / (double)sub;
+    double m_maf = m_th + m_id;
+    double dp_f  = sum_dp_f  / (double)sub;
+    double dp_p  = sum_dp_p  / (double)sub;
+    double p_pre = sum_p_pre / (double)sub;
 
     /* 4. Sensor Electrical Socket Outputs (0..5 V) */
     double tps_norm = ia_clamp((st->throt_angle_deg - c->throt_min_deg) /

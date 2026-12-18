@@ -164,12 +164,14 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     memcpy(c->inj_dead_table_s, dead_def, sizeof(dead_def));
 
     if (eng_type == ECUC_ENG_CI_DIESEL) {
+        static const double dead_ci[ECUC_VBAT_BINS] = {0.28e-3, 0.22e-3, 0.18e-3, 0.15e-3, 0.14e-3};
         c->afr_stoich        = 14.5;
         c->inj_flow_ref_kgs  = 0.025;  /* 25 g/s CRDI @ 1200 bar */
         c->p_rail_ref_pa     = 1.2e8;  /* 1200 bar */
         c->rpm_rev_limit     = 4600.0;
         c->p_rail_min_pa     = 3.5e7;  /* 350 bar idle */
         c->p_rail_max_pa     = 1.6e8;  /* 1600 bar WOT */
+        memcpy(c->inj_dead_table_s, dead_ci, sizeof(dead_ci));
     } else {
         c->afr_stoich        = 14.7;
         c->inj_flow_ref_kgs  = 0.0050; /* ~400 cc/min gasoline @ 3.5 bar */
@@ -384,12 +386,17 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
             double m_base = m_air_cyl / (c->afr_stoich * lam_tgt);
             m_fuel_cmd = m_base * (1.0 + stft) * (1.0 + st->ltft) * cold_enrich;
         } else {
-            /* Diesel: idle governor below 2% pedal, torque-based demand bounded by smoke limit (lam >= 1.25) */
+            /* Diesel: cranking start-quantity, idle governor below 2% pedal, torque demand bounded by smoke limit */
             double eff_ped = limp ? ecuc_clamp(pedal, 0.0, 0.35) : pedal;
             double m_req   = (pedal < 0.02 && in->sync_ok)
                              ? (2.0e-6 + 5.5e-5 * idle_out) * cold_enrich
                              : (1.0e-5 + 5.5e-5 * eff_ped) * cold_enrich;
-            double m_smoke = m_air_cyl / (c->afr_stoich * 1.25);
+            if (rpm < 550.0) {
+                double m_crank = 3.5e-5 * cold_enrich;
+                if (m_req < m_crank) m_req = m_crank;
+            }
+            double lam_smoke = (rpm < 550.0) ? 1.05 : 1.25;
+            double m_smoke = m_air_cyl / (c->afr_stoich * lam_smoke);
             m_fuel_cmd = (m_req < m_smoke) ? m_req : m_smoke;
         }
 

@@ -1923,7 +1923,9 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
                         cl->ign_pri_hold_s = 0.35;
                     }
                 }
-                if (cur->ecu_ctrl_out.m_fuel_cmd_kg > 0.0 && cur->ecu_ctrl_out.inj_pw_s >= 0.0012) {
+                double min_pw_inj   = is_diesel ? 0.00035 : 0.0012;
+                double min_open_inj = is_diesel ? 0.00025 : 0.0010;
+                if (cur->ecu_ctrl_out.m_fuel_cmd_kg > 0.0 && cur->ecu_ctrl_out.inj_pw_s >= min_pw_inj) {
                     double i_min_inj = is_diesel ? 2.0 : 0.40;
                     /* Off-state overcurrent needs persistence beyond the
                      * flyback decay: at high rpm/long PW the sequencer
@@ -1936,7 +1938,7 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
                     } else {
                         cl->inj_off_diag_s[k] = 0.0;
                     }
-                    if ((cur->inj_cmd[k] && cur->inj_open_time_s[k] >= 0.0010 && nxt->inj_current_A[k] < i_min_inj) ||
+                    if ((cur->inj_cmd[k] && cur->inj_open_time_s[k] >= min_open_inj && nxt->inj_current_A[k] < i_min_inj) ||
                         cl->inj_off_diag_s[k] > 0.0015) {
                         cl->inj_ckt_hold_s = 0.35;
                     }
