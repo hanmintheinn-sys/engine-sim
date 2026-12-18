@@ -1,9 +1,10 @@
 #include "core_combustion.h"
+#include "core_thermo.h"
+#include "core_ht.h"
 #include <math.h>
 #include <string.h>
 
-static const double CB_PI    = 3.14159265358979323846;
-static const double CB_R_GAS = 287.058; /* J/(kg*K) */
+static const double CB_PI = 3.14159265358979323846;
 
 static double cb_clamp(double x, double lo, double hi) {
     if (x < lo) return lo;
@@ -11,13 +12,10 @@ static double cb_clamp(double x, double lo, double hi) {
     return x;
 }
 
-static double cb_cv(double T_K) {
-    return cb_clamp(718.0 + 0.18 * (T_K - 300.0), 700.0, 1100.0);
-}
-
 static double cb_orifice_mdot(double cd, double area_m2, double p_up, double T_up,
-                              double p_dn, double gamma) {
-    if (area_m2 <= 1e-12 || p_up <= 100.0 || T_up <= 100.0 || p_dn >= p_up) return 0.0;
+                              double p_dn, double gamma, double R_gas) {
+    if (area_m2 <= 1e-12 || p_up <= 100.0 || T_up <= 100.0 || p_dn >= p_up ||
+        gamma <= 1.01 || R_gas <= 1.0) return 0.0;
     double pr = p_dn / p_up;
     if (pr < 0.02) pr = 0.02;
     double pr_crit = pow(2.0 / (gamma + 1.0), gamma / (gamma - 1.0));
@@ -30,7 +28,7 @@ static double cb_orifice_mdot(double cd, double area_m2, double p_up, double T_u
         double d  = t1 - t2;
         psi = (d > 0.0) ? sqrt((2.0 * gamma / (gamma - 1.0)) * d) : 0.0;
     }
-    return cd * area_m2 * (p_up / sqrt(CB_R_GAS * T_up)) * psi;
+    return cd * area_m2 * (p_up / sqrt(R_gas * T_up)) * psi;
 }
 
 void core_comb_init(CombustionState *st, CombustionMode mode,
@@ -70,24 +68,31 @@ void core_comb_init(CombustionState *st, CombustionMode mode,
     }
 
     /* Initialize cylinder at TDC intake with atmospheric residual gas */
+    double Y_air0[N_SPECIES];
+    core_thermo_air_21_79(Y_air0);
+    double R_air0    = core_thermo_R(Y_air0);
     st->T_cyl_K      = 320.0;
     st->p_cyl_pa     = 101325.0;
-    st->m_air_kg     = (st->p_cyl_pa * c->V_clear_m3) / (CB_R_GAS * st->T_cyl_K);
+    st->m_air_kg     = (st->p_cyl_pa * c->V_clear_m3) / (R_air0 * st->T_cyl_K);
     st->m_burned_kg  = 0.0;
     st->p_ivc_pa     = 101325.0;
     st->T_ivc_K      = 320.0;
     st->lambda_cycle = 10.0;
 }
 
-static void cb_remove_mixture(CombustionState *st, double dm_out) {
-    if (dm_out <= 0.0) return;
+static double cb_remove_mixture(CombustionState *st, double dm_out, double *dm_fuel_out) {
+    if (dm_fuel_out) *dm_fuel_out = 0.0;
+    if (dm_out <= 0.0) return 0.0;
     double m_tot = st->m_air_kg + st->m_fuel_unburned_kg + st->m_burned_kg;
-    if (m_tot <= 1e-12) return;
+    if (m_tot <= 1e-12) return 0.0;
     if (dm_out > 0.9 * m_tot) dm_out = 0.9 * m_tot;
     double frac = dm_out / m_tot;
+    double df   = st->m_fuel_unburned_kg * frac;
     st->m_air_kg           -= st->m_air_kg * frac;
-    st->m_fuel_unburned_kg -= st->m_fuel_unburned_kg * frac;
+    st->m_fuel_unburned_kg -= df;
     st->m_burned_kg        -= st->m_burned_kg * frac;
+    if (dm_fuel_out) *dm_fuel_out = df;
+    return dm_out;
 }
 
 void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
@@ -144,6 +149,27 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
     double A_pist = 0.25 * CB_PI * c->bore_m * c->bore_m;
     double S_p    = (c->stroke_m * fabs(in->omega_crank_rads)) / CB_PI;
 
+    /* M9-A: NASA-7 Real-Gas Mixture & Port Properties + Woschni Params (zero-malloc) */
+    FuelKind fuel_kind = (c->mode == COMB_MODE_CI_DIESEL) ? FUEL_NC7H16 : FUEL_IC8H18;
+    double Y_air[N_SPECIES], Y_burn[N_SPECIES];
+    core_thermo_air_21_79(Y_air);
+    double lam_ref = (st->lambda_cycle > 0.25 && st->lambda_cycle < 8.0) ? st->lambda_cycle : 1.0;
+    double phi_mix = cb_clamp(1.0 / lam_ref, 0.2, 1.8);
+    core_thermo_frozen_products(fuel_kind, phi_mix, Y_burn);
+
+    double R_int     = core_thermo_R(Y_air);
+    double gam_int   = core_thermo_gamma(Y_air, T_int);
+    double h_int     = core_thermo_h_sens(Y_air, T_int);
+    double R_exh_p   = core_thermo_R(Y_burn);
+    double gam_exh_p = core_thermo_gamma(Y_burn, T_exh_p);
+    double h_exh_p   = core_thermo_h_sens(Y_burn, T_exh_p);
+
+    HtParams ht;
+    core_ht_init_default(&ht, HT_WOSCHNI, c->bore_m, T_wall);
+    double inv_curtain = 1.0 / (CB_PI * 0.38 * c->bore_m);
+    double L_i_eff = (in->A_int_eff_m2 > 0.0) ? (in->A_int_eff_m2 * inv_curtain) : 0.0;
+    double L_e_eff = (in->A_exh_eff_m2 > 0.0) ? (in->A_exh_eff_m2 * inv_curtain) : 0.0;
+
     double m_int_acc = 0.0, m_exh_acc = 0.0;
     double Q_chem_acc = 0.0, Q_wall_acc = 0.0, h_w_acc = 0.0;
     double F_knock_peak = 0.0;
@@ -152,18 +178,24 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
         double m_tot = st->m_air_kg + st->m_fuel_unburned_kg + st->m_burned_kg;
         if (m_tot < 1e-9) { st->m_air_kg = 1e-9; m_tot = 1e-9; }
 
-        double cv    = cb_cv(st->T_cyl_K);
-        double cp    = cv + CB_R_GAS;
-        double gamma = cp / cv;
-        st->p_cyl_pa = (m_tot * CB_R_GAS * st->T_cyl_K) / V;
+        double m_unb   = st->m_air_kg + st->m_fuel_unburned_kg;
+        double y_f     = (m_unb > 1e-12) ? cb_clamp(st->m_fuel_unburned_kg / m_unb, 0.0, 0.5) : 0.0;
+        double Yb_frac = cb_clamp(st->m_burned_kg / m_tot, 0.0, 1.0);
+        double u_cyl = 0.0, cv_cyl = 718.0, R_cyl = R_int;
+        core_thermo_blend_props(Y_air, Y_burn, fuel_kind, y_f, Yb_frac, st->T_cyl_K,
+                                &u_cyl, &cv_cyl, &R_cyl);
+        double gamma = (cv_cyl + R_cyl) / cv_cyl;
+        double h_cyl = u_cyl + R_cyl * st->T_cyl_K;
+        double U_old = m_tot * u_cyl;
+        st->p_cyl_pa = (m_tot * R_cyl * st->T_cyl_K) / V;
 
-        /* 1. Gas Exchange: Bidirectional Intake & Exhaust Valve Orifice Flow */
+        /* 1. Gas Exchange: Bidirectional Intake & Exhaust Valve Orifice Flow (NASA-7 gas props) */
         double mdot_int = 0.0;
         if (in->A_int_eff_m2 > 1e-12) {
             if (p_int >= st->p_cyl_pa) {
-                mdot_int = cb_orifice_mdot(0.68, in->A_int_eff_m2, p_int, T_int, st->p_cyl_pa, 1.40);
+                mdot_int = cb_orifice_mdot(0.68, in->A_int_eff_m2, p_int, T_int, st->p_cyl_pa, gam_int, R_int);
             } else {
-                mdot_int = -cb_orifice_mdot(0.68, in->A_int_eff_m2, st->p_cyl_pa, st->T_cyl_K, p_int, gamma);
+                mdot_int = -cb_orifice_mdot(0.68, in->A_int_eff_m2, st->p_cyl_pa, st->T_cyl_K, p_int, gamma, R_cyl);
             }
         }
 
@@ -171,9 +203,9 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
         double mdot_exh  = 0.0;
         if (A_exh_tot > 1e-12) {
             if (st->p_cyl_pa >= p_exh) {
-                mdot_exh = cb_orifice_mdot(0.68, A_exh_tot, st->p_cyl_pa, st->T_cyl_K, p_exh, gamma);
+                mdot_exh = cb_orifice_mdot(0.68, A_exh_tot, st->p_cyl_pa, st->T_cyl_K, p_exh, gamma, R_cyl);
             } else {
-                mdot_exh = -cb_orifice_mdot(0.68, A_exh_tot, p_exh, T_exh_p, st->p_cyl_pa, 1.34);
+                mdot_exh = -cb_orifice_mdot(0.68, A_exh_tot, p_exh, T_exh_p, st->p_cyl_pa, gam_exh_p, R_exh_p);
             }
         }
         double mdot_bb = (in->mdot_blowby_kgs > 0.0) ? in->mdot_blowby_kgs : 0.0;
@@ -313,60 +345,55 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
             }
         }
 
-        /* 5. Woschni Wall Heat Transfer [W/(m^2*K)] */
-        int valves_open = (in->A_int_eff_m2 > 1e-8 || in->A_exh_eff_m2 > 1e-8);
-        double C1 = valves_open ? 6.18 : 2.28;
-        double w_term_comb = 0.0;
-        if (st->comb_active && st->p_soc_pa > 1.0e4 && st->V_soc_m3 > 1e-7) {
-            double p_mot = st->p_soc_pa * pow(st->V_soc_m3 / V, 1.35);
-            if (st->p_cyl_pa > p_mot) {
-                w_term_comb = 3.24e-3 * (c->V_disp_m3 * st->T_soc_K / (st->p_soc_pa * st->V_soc_m3))
-                            * (st->p_cyl_pa - p_mot);
-            }
-        }
-        double w_gas = C1 * S_p + w_term_comb;
-        if (w_gas < 0.5) w_gas = 0.5;
+        /* 5. Woschni Wall Heat Transfer via core_ht smooth C1 blend [W/(m^2*K)] */
+        int use_soc = (st->comb_active && st->p_soc_pa > 1.0e4 && st->V_soc_m3 > 1e-7);
+        ht.C2 = use_soc ? 3.24e-3 : 0.0;
+        double p_ref_w = use_soc ? st->p_soc_pa : st->p_cyl_pa;
+        double V_ref_w = use_soc ? st->V_soc_m3 : V;
+        double T_ref_w = use_soc ? st->T_soc_K  : st->T_cyl_K;
+        double h_w = c->woschni_scale * core_ht_woschni_h(
+            &ht, st->p_cyl_pa, st->T_cyl_K, V, S_p,
+            L_i_eff, L_e_eff, c->V_disp_m3,
+            p_ref_w, V_ref_w, T_ref_w, gamma, NULL);
 
-        double p_kpa = cb_clamp(st->p_cyl_pa * 1.0e-3, 5.0, 30000.0);
-        double T_pos = cb_clamp(st->T_cyl_K, 200.0, 4500.0);
-        double h_w   = c->woschni_scale * 3.26 * pow(c->bore_m, -0.2)
-                     * pow(p_kpa, 0.8) * pow(T_pos, -0.55) * pow(w_gas, 0.8);
-
-        double x_inst = V / A_pist;
-        double A_wall = 2.0 * A_pist + CB_PI * c->bore_m * x_inst;
-        double Q_wall = h_w * A_wall * (st->T_cyl_K - T_wall);
+        double x_inst  = V / A_pist;
+        double A_wall  = 2.0 * A_pist + CB_PI * c->bore_m * x_inst;
+        double Q_wall  = h_w * A_wall * (st->T_cyl_K - T_wall);
         double dQ_wall = Q_wall * dt_sub;
 
-        /* 6. First-Law Open-System Energy & Mass Integration */
-        double dH_in  = 0.0;
-        double dm_out = 0.0;
+        /* 6. First-Law Open-System NASA-7 Sensible Energy & Mass Conservation */
+        double dH_flow = 0.0;
 
         if (mdot_int >= 0.0) {
             double dm_i = mdot_int * dt_sub;
-            double cp_i = cb_cv(T_int) + CB_R_GAS;
-            dH_in += dm_i * (cp_i * T_int - cv * st->T_cyl_K);
+            double dm_f_ret = 0.0;
+            if (st->m_fuel_port_rev_kg > 0.0 && dm_i > 0.0) {
+                dm_f_ret = st->m_fuel_port_rev_kg;
+                if (dm_f_ret > 0.25 * dm_i) dm_f_ret = 0.25 * dm_i;
+                st->m_fuel_port_rev_kg -= dm_f_ret;
+                st->m_fuel_unburned_kg += dm_f_ret;
+            }
+            dH_flow += (dm_i + dm_f_ret) * h_int;
             st->m_air_kg += dm_i;
         } else {
-            double dm_back = (-mdot_int) * dt_sub;
-            cb_remove_mixture(st, dm_back);
-            dm_out += dm_back;
+            double dm_f_back = 0.0;
+            double dm_back = cb_remove_mixture(st, (-mdot_int) * dt_sub, &dm_f_back);
+            st->m_fuel_port_rev_kg += dm_f_back;
+            dH_flow -= dm_back * h_cyl;
         }
 
         if (mdot_exh >= 0.0) {
-            double dm_e = mdot_exh * dt_sub;
-            cb_remove_mixture(st, dm_e);
-            dm_out += dm_e;
+            double dm_e = cb_remove_mixture(st, mdot_exh * dt_sub, NULL);
+            dH_flow -= dm_e * h_cyl;
         } else {
             double dm_rev = (-mdot_exh) * dt_sub;
-            double cp_e = cb_cv(T_exh_p) + CB_R_GAS;
-            dH_in += dm_rev * (cp_e * T_exh_p - cv * st->T_cyl_K);
+            dH_flow += dm_rev * h_exh_p;
             st->m_burned_kg += dm_rev;
         }
 
         if (mdot_bb > 0.0) {
-            double dm_b_loss = mdot_bb * dt_sub;
-            cb_remove_mixture(st, dm_b_loss);
-            dm_out += dm_b_loss;
+            double dm_b_loss = cb_remove_mixture(st, mdot_bb * dt_sub, NULL);
+            dH_flow -= dm_b_loss * h_cyl;
         }
 
         double dW = st->p_cyl_pa * in->dV_dt_m3s * dt_sub;
@@ -375,10 +402,19 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
         double m_new = st->m_air_kg + st->m_fuel_unburned_kg + st->m_burned_kg;
         if (m_new < 1e-9) { st->m_air_kg = 1e-9; m_new = 1e-9; }
 
-        double dT = (dQ_chem - dQ_wall - dW + dH_in - dm_out * CB_R_GAS * st->T_cyl_K)
-                  / (m_new * cv);
-        st->T_cyl_K  = cb_clamp(st->T_cyl_K + dT, 200.0, 4200.0);
-        st->p_cyl_pa = (m_new * CB_R_GAS * st->T_cyl_K) / V;
+        double m_unb_new  = st->m_air_kg + st->m_fuel_unburned_kg;
+        double y_f_new    = (m_unb_new > 1e-12) ? cb_clamp(st->m_fuel_unburned_kg / m_unb_new, 0.0, 0.5) : 0.0;
+        double Yb_new     = cb_clamp(st->m_burned_kg / m_new, 0.0, 1.0);
+        double u_target   = (U_old + dQ_chem - dQ_wall - dW + dH_flow) / m_new;
+        unsigned int th_flags = 0u;
+        double u_new = 0.0, cv_new = cv_cyl, R_new = R_cyl;
+        st->T_cyl_K = core_thermo_T_from_u_props(
+            u_target, Y_air, Y_burn, fuel_kind, y_f_new, Yb_new,
+            st->T_cyl_K, &th_flags, &u_new, &cv_new, &R_new);
+        (void)th_flags;
+        (void)u_new;
+        (void)cv_new;
+        st->p_cyl_pa = (m_new * R_new * st->T_cyl_K) / V;
 
         m_int_acc  += mdot_int;
         m_exh_acc  += mdot_exh;

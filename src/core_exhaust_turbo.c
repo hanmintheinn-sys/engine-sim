@@ -2,10 +2,11 @@
 #include <math.h>
 #include <string.h>
 
-static const double EX_R_EXH   = 288.0;  /* J/(kg*K) */
-static const double EX_CP_EXH  = 1150.0; /* J/(kg*K) */
+static const double EX_R_EXH   = 288.0;     /* J/(kg*K) */
+static const double EX_CP_EXH  = 1150.0;    /* J/(kg*K) */
 static const double EX_GAM_EXH = 1.34;
-static const double EX_CP_AIR  = 1005.0; /* J/(kg*K) */
+static const double EX_R_AIR   = 287.058;   /* J/(kg*K) */
+static const double EX_CP_AIR  = 1005.0;    /* J/(kg*K) */
 static const double EX_GAM_AIR = 1.40;
 
 static double ex_clamp(double x, double lo, double hi) {
@@ -29,6 +30,60 @@ static double ex_orifice_mdot(double cd, double area_m2, double p_up, double T_u
     return cd * area_m2 * (p_up / sqrt(EX_R_EXH * T_up)) * psi;
 }
 
+static double ex_air_orifice_mdot(double cd, double area_m2, double p_up, double T_up, double p_dn) {
+    if (area_m2 <= 1e-12 || p_up <= 100.0 || T_up <= 100.0 || p_dn >= p_up) return 0.0;
+    double pr = p_dn / p_up;
+    if (pr < 0.05) pr = 0.05;
+    double pr_crit = 0.5282817877; /* gamma = 1.40 */
+    double psi = 0.6847314568;
+    if (pr > pr_crit) {
+        double t1 = pow(pr, 2.0 / EX_GAM_AIR);
+        double t2 = pow(pr, (EX_GAM_AIR + 1.0) / EX_GAM_AIR);
+        double d  = t1 - t2;
+        psi = (d > 0.0) ? sqrt((2.0 * EX_GAM_AIR / (EX_GAM_AIR - 1.0)) * d) : 0.0;
+    }
+    return cd * area_m2 * (p_up / sqrt(EX_R_AIR * T_up)) * psi;
+}
+
+/* Map ExhaustTurboCfg parameters onto the verified core_turbo TurboState */
+static void ex_sync_turbo_cfg(ExhaustTurboState *st, double T_amb) {
+    const ExhaustTurboCfg *c = &st->cfg;
+    TurboState *tc = &st->tc;
+    double a_turb = (c->A_turb_eff_m2 > 1.0e-6) ? c->A_turb_eff_m2 : 3.2e-4;
+    double a_wg   = (c->A_wg_max_m2   > 0.0)    ? c->A_wg_max_m2   : 4.5e-4;
+
+    tc->J            = (c->J_turbo_kgm2 > 1.0e-6) ? c->J_turbo_kgm2 : 2.2e-5;
+    tc->eta_mech     = 0.96;
+    tc->b0           = 2.0e-4;
+    tc->b1           = (c->c_turbo_fric >= 0.0) ? c->c_turbo_fric : 4.0e-6;
+    tc->omega_eps    = 20.0;
+    /* Compressor-map scaling from cfg: core_turbo's surge line is
+     * PR_surge = 1 + 2.6*(omega/omega_ref)^2; choosing
+     * omega_ref = omega_pr_ref*sqrt(2.6/k_pr_speed) makes it pass through
+     * the cfg point PR = 1 + k_pr_speed at omega = omega_pr_ref
+     * (default: PR 2.25 @ 12000 rad/s, omega_ref = 17304 rad/s).
+     * mdot_ref scales with turbine nozzle area (engine size proxy):
+     * default 0.317 kg/s, putting 2.0 L WOT draw 0.08-0.14 kg/s at
+     * N = omega/omega_ref ~ 0.55-0.75, xc ~ 0.8 on the map. */
+    double k_pr      = (c->k_pr_speed > 1.0e-6) ? c->k_pr_speed : 1.25;
+    double w_ref     = (c->omega_pr_ref > 100.0) ? c->omega_pr_ref : 12000.0;
+    double spd_scale = sqrt(2.6 / k_pr);
+    tc->omega_ref    = w_ref * spd_scale;
+    tc->A_t          = 0.78 * a_turb; /* Cd folded into effective area */
+    tc->A_wg         = 0.70 * a_wg;
+    tc->mdot_ref     = ex_clamp(0.22 * (a_turb / 3.2e-4) * spd_scale, 0.05, 1.50);
+    tc->PR_surge_max = ex_clamp(c->pr_comp_max - 1.0, 0.0, 5.0);
+    tc->eta_c_max    = ex_clamp(c->eta_comp, 0.45, 0.92);
+    tc->eta_t        = ex_clamp(c->eta_turb, 0.30, 0.95);
+    tc->cp_c         = EX_CP_AIR;
+    tc->gam_c        = EX_GAM_AIR;
+    tc->cp_t         = EX_CP_EXH;
+    tc->gam_t        = EX_GAM_EXH;
+    tc->eta_ic       = 0.65;
+    tc->T_cool       = T_amb;
+    tc->p_wg_open    = c->p_wg_crack_pa;
+}
+
 void core_exh_init_default(ExhaustTurboState *st) {
     if (!st) return;
     memset(st, 0, sizeof(*st));
@@ -45,6 +100,7 @@ void core_exh_init_default(ExhaustTurboState *st) {
     c->k_pr_speed      = 1.25;
     c->omega_pr_ref    = 12000.0;
     c->pr_comp_max     = 3.2;
+    c->V_boost_m3      = 0.0050; /* [ASSUMED: charge pipe + IC ~5 L, 2.0 L eng] */
 
     c->A_wg_max_m2     = 4.5e-4;
     c->p_wg_crack_pa   = 1.75e5;   /* 0.75 bar gauge crack */
@@ -57,8 +113,15 @@ void core_exh_init_default(ExhaustTurboState *st) {
     c->cat_k_clean     = 4.5e5;    /* ~2.9 kPa @ 0.08 kg/s clean */
     c->cat_clog_frac   = 0.0;
 
+    core_turbo_init_default(&st->tc);
     st->p_exh_man_pa     = 101325.0;
+    st->p_boost_pa       = 101325.0; /* boost plenum starts at ambient */
+    st->m_boost_kg       = st->p_boost_pa * c->V_boost_m3 / (EX_R_AIR * 298.15);
     st->omega_turbo_rads = 1500.0; /* idle spin */
+    st->tc.omega         = st->omega_turbo_rads;
+    st->tc.x             = st->omega_turbo_rads * st->omega_turbo_rads;
+    st->out.p_boost_pa   = st->p_boost_pa;
+    ex_sync_turbo_cfg(st, 298.15);
 }
 
 void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s) {
@@ -71,6 +134,10 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     double T_amb = (in->T_amb_K  > 200.0) ? in->T_amb_K  : 298.15;
     double T_exh = (in->T_exh_K  > 250.0) ? in->T_exh_K  : 700.0;
     double m_in  = (in->mdot_exh_kgs > 0.0) ? in->mdot_exh_kgs : 0.0;
+    double m_comp = (in->mdot_comp_kgs > 0.0) ? in->mdot_comp_kgs : 0.0;
+    int turbo_on = !(c->pr_comp_max <= 1.0 && c->k_pr_speed <= 0.0);
+
+    ex_sync_turbo_cfg(st, T_amb);
 
     /* 1. Catalytic Converter Backpressure */
     double clog = ex_clamp(c->cat_clog_frac, 0.0, 0.98);
@@ -79,63 +146,105 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     if (dp_cat > 2.5e5) dp_cat = 2.5e5;
     double p_post_turb = p_amb + dp_cat;
 
-    /* 2. Compressor Boost & Outlet Temperature from Current Shaft Speed */
-    double w_ratio = st->omega_turbo_rads / (c->omega_pr_ref > 100.0 ? c->omega_pr_ref : 12000.0);
-    double pr_comp = ex_clamp(1.0 + c->k_pr_speed * w_ratio * w_ratio, 1.0, c->pr_comp_max);
-    double p_boost = p_amb * pr_comp;
-    double exp_a   = (EX_GAM_AIR - 1.0) / EX_GAM_AIR;
-    double T_comp_out = T_amb * (1.0 + (pow(pr_comp, exp_a) - 1.0) / (c->eta_comp > 0.1 ? c->eta_comp : 0.7));
-
-    /* 3. Wastegate Opening (Pneumatic + ECU Command + Faults) */
-    double wg_open = 0.0;
-    if (c->fault_wg_stuck_closed) {
-        wg_open = 0.0;
-    } else if (c->fault_wg_stuck_open) {
-        wg_open = 1.0;
-    } else {
-        double pneu = ex_clamp((p_boost - c->p_wg_crack_pa) /
-                               (c->p_wg_full_pa - c->p_wg_crack_pa + 1.0), 0.0, 1.0);
-        double cmd = ex_clamp(in->wg_cmd, 0.0, 1.0);
-        wg_open = (pneu > cmd) ? pneu : cmd;
-    }
-
-    /* 4. EGR Opening */
+    /* 2. EGR Opening */
     double egr_open = c->fault_egr_stuck_open ? 1.0 : ex_clamp(in->egr_cmd, 0.0, 1.0);
 
-    /* 5. Sub-stepped Exhaust Manifold Pressure & Turbine/WG/EGR Flows */
-    int sub = 4;
+    /* 3. Coupled Sub-stepped Boost-Plenum Mass Balance, Exhaust Manifold &
+     *    Turbo Shaft RK4. p_boost is a state, never an algebraic function of
+     *    shaft speed: PR_c = p_boost/p_amb is the compressor-map operating
+     *    point, mdot_c comes off the map, and the plenum integrates
+     *    dm_boost/dt = mdot_c - mdot_out - mdot_bov. */
+    if (!(st->p_boost_pa > 1.0e4)) st->p_boost_pa = p_amb;
+    double V_exh   = (c->exh_vol_m3 > 1.0e-5) ? c->exh_vol_m3 : 1.0e-5;
+    double V_boost = (c->V_boost_m3 > 1.0e-5) ? c->V_boost_m3 : 0.0050;
+    int sub = (int)ceil(dt_s / 0.00025);
+    if (sub < 4) sub = 4;
+    if (sub > 64) sub = 64;
     double dt_sub = dt_s / (double)sub;
+
+    double wg_open = 0.0;
     double m_turb = 0.0, m_wg = 0.0, m_egr = 0.0;
+    double T_comp_out = T_amb;
+    double P_turb = 0.0, P_comp = 0.0;
+    int surge_flag = 0;
 
-    for (int s = 0; s < sub; s++) {
-        m_turb = ex_orifice_mdot(0.78, c->A_turb_eff_m2, st->p_exh_man_pa, T_exh, p_post_turb);
-        m_wg   = ex_orifice_mdot(0.70, c->A_wg_max_m2 * wg_open, st->p_exh_man_pa, T_exh, p_post_turb);
-        m_egr  = ex_orifice_mdot(0.68, c->A_egr_max_m2 * egr_open, st->p_exh_man_pa, T_exh, in->p_intake_man_pa);
-
-        double dP = (EX_R_EXH * T_exh / (c->exh_vol_m3 > 1e-5 ? c->exh_vol_m3 : 1e-5))
-                  * (m_in - m_turb - m_wg - m_egr) * dt_sub;
-        st->p_exh_man_pa = ex_clamp(st->p_exh_man_pa + dP, p_post_turb, 6.0e5);
+    if (!turbo_on) {
+        st->omega_turbo_rads = 0.0;
+        st->tc.x = 0.0;
+        st->tc.omega = 0.0;
+        st->tc.flags &= ~SIM_WARN_TURBO_SURGE;
+        st->p_boost_pa = p_amb; /* NA: intake draws straight from ambient */
+        st->m_boost_kg = st->p_boost_pa * V_boost / (EX_R_AIR * T_amb);
+    } else {
+        double w0 = (st->omega_turbo_rads > 0.0) ? st->omega_turbo_rads : 0.0;
+        st->tc.omega = w0;
+        st->tc.x     = w0 * w0;
     }
 
-    /* 6. Turbine Power, Compressor Power & Turbo Shaft Acceleration */
-    double P_turb = 0.0;
-    double P_comp = 0.0;
-    if (c->pr_comp_max <= 1.0 && c->k_pr_speed <= 0.0) {
-        st->omega_turbo_rads = 0.0;
-    } else {
-        double exp_e = (EX_GAM_EXH - 1.0) / EX_GAM_EXH;
-        double pr_turb = (st->p_exh_man_pa > p_post_turb) ? (p_post_turb / st->p_exh_man_pa) : 1.0;
-        P_turb = c->eta_turb * m_turb * EX_CP_EXH * T_exh * (1.0 - pow(pr_turb, exp_e));
-        if (P_turb < 0.0) P_turb = 0.0;
+    for (int s = 0; s < sub; s++) {
+        if (c->fault_wg_stuck_closed) {
+            wg_open = 0.0;
+        } else if (c->fault_wg_stuck_open) {
+            wg_open = 1.0;
+        } else {
+            double pneu = ex_clamp((st->p_boost_pa - c->p_wg_crack_pa) /
+                                   (c->p_wg_full_pa - c->p_wg_crack_pa + 1.0), 0.0, 1.0);
+            double cmd = ex_clamp(in->wg_cmd, 0.0, 1.0);
+            wg_open = (pneu > cmd) ? pneu : cmd;
+        }
 
-        double m_comp = (in->mdot_comp_kgs > 0.0) ? in->mdot_comp_kgs : m_in;
-        P_comp = m_comp * EX_CP_AIR * (T_comp_out - T_amb);
-        if (P_comp < 0.0) P_comp = 0.0;
+        st->tc.p3       = st->p_exh_man_pa;
+        st->tc.T3       = T_exh;
+        st->tc.p4       = p_post_turb;
+        st->tc.A_wg_cmd = st->tc.A_wg * wg_open;
 
-        double w_safe = (st->omega_turbo_rads > 500.0) ? st->omega_turbo_rads : 500.0;
-        double tau_net = (P_turb - P_comp) / w_safe - c->c_turbo_fric * st->omega_turbo_rads;
-        st->omega_turbo_rads = ex_clamp(st->omega_turbo_rads + (tau_net / c->J_turbo_kgm2) * dt_s,
-                                        500.0, c->omega_turbo_max);
+        if (!turbo_on) {
+            core_turbo_eval(&st->tc, p_amb, T_amb, 1.0);
+        } else {
+            /* Compressor-map operating point from the plenum state. Above
+             * the surge line core_turbo_eval clamps PR_c to the surge line,
+             * sets SIM_WARN_TURBO_SURGE and mdot_c -> 0, so the plenum can
+             * only drain through the engine/BOV: no algebraic PR ceiling. */
+            double PR_c = st->p_boost_pa / p_amb;
+            core_turbo_eval(&st->tc, p_amb, T_amb, PR_c);
+            /* Shaft RK4: dx/dt = 2*(P_t*eta_mech - P_c - P_f)/J, x=omega^2,
+             * re-evaluating the map at every stage. No omega clamp: spool,
+             * overspeed and decay are whatever the power balance gives. */
+            core_turbo_step_rk4(&st->tc, p_amb, T_amb, PR_c, dt_sub);
+            st->omega_turbo_rads = st->tc.omega;
+            core_turbo_eval(&st->tc, p_amb, T_amb, PR_c);
+
+            double T_plenum = (st->tc.T_ic > 200.0) ? st->tc.T_ic : T_amb;
+            /* Diverter/BOV: only on throttle close (engine draw collapsed,
+             * manifold in vacuum, plenum still pressurised). Never a
+             * boost-regulation path at WOT. */
+            double mdot_bov = (m_comp < 0.015 && in->p_intake_man_pa > 1.0e4 &&
+                               st->p_boost_pa > in->p_intake_man_pa + 3.5e4 &&
+                               st->p_boost_pa > 1.15 * p_amb)
+                              ? ex_air_orifice_mdot(0.65, 2.2e-4, st->p_boost_pa, T_plenum, p_amb)
+                              : 0.0;
+
+            /* Boost-plenum mass balance (mdot_out = engine air draw). */
+            double dm_boost = (st->tc.mdot_c - m_comp - mdot_bov) * dt_sub;
+            st->m_boost_kg += dm_boost;
+            st->p_boost_pa += (EX_R_AIR * T_plenum / V_boost) * dm_boost;
+            if (st->p_boost_pa < 2.0e4) { /* anti-negative guard only */
+                st->p_boost_pa = 2.0e4;
+                st->m_boost_kg = st->p_boost_pa * V_boost / (EX_R_AIR * T_plenum);
+            }
+
+            T_comp_out = st->tc.T2;
+            P_turb     = st->tc.P_t;
+            P_comp     = st->tc.P_c;
+            surge_flag = (st->tc.flags & SIM_WARN_TURBO_SURGE) ? 1 : 0;
+        }
+
+        m_turb = st->tc.mdot_t;
+        m_wg   = st->tc.mdot_wg;
+        m_egr  = ex_orifice_mdot(0.68, c->A_egr_max_m2 * egr_open, st->p_exh_man_pa, T_exh, in->p_intake_man_pa);
+
+        double dP = (EX_R_EXH * T_exh / V_exh) * (m_in - m_turb - m_wg - m_egr) * dt_sub;
+        st->p_exh_man_pa = ex_clamp(st->p_exh_man_pa + dP, p_post_turb, 6.0e5);
     }
 
     /* 7. EGR Cooler & Sensor Electrical Outputs (O2 Narrowband/Wideband, EGT) */
@@ -157,7 +266,7 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     o->p_exh_man_pa     = st->p_exh_man_pa;
     o->p_post_turb_pa   = p_post_turb;
     o->dp_cat_pa        = dp_cat;
-    o->p_boost_pa       = p_boost;
+    o->p_boost_pa       = st->p_boost_pa;
     o->T_comp_out_K     = T_comp_out;
     o->omega_turbo_rads = st->omega_turbo_rads;
     o->P_turb_W         = P_turb;
@@ -170,5 +279,6 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     o->v_o2_nb_V        = v_o2_nb;
     o->v_o2_wb_V        = v_o2_wb;
     o->v_egt_V          = v_egt;
-    o->overboost_flag   = (p_boost > c->p_overboost_pa) ? 1 : 0;
+    o->overboost_flag   = (st->p_boost_pa > c->p_overboost_pa) ? 1 : 0;
+    o->surge_flag       = surge_flag;
 }
