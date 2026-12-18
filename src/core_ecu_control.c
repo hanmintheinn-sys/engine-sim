@@ -411,8 +411,10 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
             m_fuel_cmd = mdot_cmd / f_cyc;
             {
                 double e = exp(-dt_s / c->ww_tau_s);
+                double rail_avail = (in->p_rail_pa > 0.5e5) ? 1.0
+                                  : ecuc_clamp(in->p_rail_pa / 0.5e5, 0.0, 1.0);
                 st->m_film_obs_kg = st->m_film_obs_kg * e
-                    + c->ww_x * mdot_cmd * c->ww_tau_s * (1.0 - e);
+                    + c->ww_x * (mdot_cmd * rail_avail) * c->ww_tau_s * (1.0 - e);
             }
         }
 

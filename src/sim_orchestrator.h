@@ -480,6 +480,7 @@ typedef struct {
     double                ww_x;
     double                ww_tau_s;
     double                m_film_kg[KIN_MAX_CYL];
+    double                m_port_vap_kg[KIN_MAX_CYL];
 
     /* Layer 4 Knock Bandpass & Short-VBATT DC-Rail Guard */
     double                ecu_knock_dc_V;

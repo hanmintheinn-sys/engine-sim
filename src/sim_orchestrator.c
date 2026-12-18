@@ -1978,13 +1978,23 @@ static void cl_step_fast(SimClosedLoop *cl, double dt_fast)
             if (cl->eng_type == ECUC_ENG_SI_GASOLINE &&
                 cl->fuel.cfg.sys_type == FUEL_SYS_PORT_EFI &&
                 cl->ww_x > 0.0 && cl->ww_tau_s > 0.0) {
-                double m_cyl_kg = core_ecu_aquino_step(&cl->m_film_kg[k],
+                double m_vap_kg = core_ecu_aquino_step(&cl->m_film_kg[k],
                                                        cur->mdot_fuel_cmd_inst_kgs[k],
                                                        cl->ww_x, cl->ww_tau_s,
                                                        dt_fast);
-                comb_in.mdot_fuel_in_kgs = (dt_fast > 0.0) ? (m_cyl_kg / dt_fast) : 0.0;
+                cl->m_port_vap_kg[k] += m_vap_kg;
+                if (comb_in.A_int_eff_m2 > 0.0 && comb_in.A_exh_eff_m2 <= 1.0e-9 &&
+                    comb_in.p_int_pa > cur->comb_out[k].p_cyl_pa && dt_fast > 0.0) {
+                    double sweep_frac = core_clamp(dt_fast / 0.0002, 0.0, 1.0);
+                    double dm_in = cl->m_port_vap_kg[k] * sweep_frac;
+                    cl->m_port_vap_kg[k] -= dm_in;
+                    comb_in.mdot_fuel_in_kgs = dm_in / dt_fast;
+                } else {
+                    comb_in.mdot_fuel_in_kgs = 0.0;
+                }
             } else {
                 cl->m_film_kg[k] = 0.0;
+                cl->m_port_vap_kg[k] = 0.0;
                 comb_in.mdot_fuel_in_kgs = cur->mdot_fuel_cmd_inst_kgs[k];
             }
             if (cur->bh_out.gasket_blown_flag && cur->bh_out.gasket_leak_area_m2 > 0.0) {
@@ -4519,6 +4529,7 @@ void sim_cl_compute_digest(const SimClosedLoop *cl, SimStateDigest *out)
         dg_feed_i32(&d, cl->sock_next.dwell_cmd[k]);
         dg_feed_i32(&d, cl->sock_next.inj_cmd[k]);
         dg_feed_f64(&d, cl->m_film_kg[k]);
+        dg_feed_f64(&d, cl->m_port_vap_kg[k]);
 
         if (cl->enable_1d_euler) {
             dg_feed_pipe1d(&d, &cl->pipe_in[k]);
