@@ -13,9 +13,12 @@ int main(void) {
         core_intake_init(&s_clog,  THROT_ETC, IDLE_NONE_ETC, FAL_PORT_EFI);
         s_clog.cfg.filter_clog_frac = 0.90;
 
+        /* ETC throttle_cmd is now signed H-bridge duty: u=0.103 holds
+         * theta~=0.35 against the return spring (u=(k/Km)*(th-th_limp)),
+         * same operating point as the old 0.35 position command. */
         IntakeSocketIn in = {
             .p_amb_pa = 101325.0, .T_amb_K = 298.15, .T_coolant_K = 363.15,
-            .v_bus_V = 13.8, .throttle_cmd = 0.35, .iacv_cmd = 0.0,
+            .v_bus_V = 13.8, .throttle_cmd = 0.103, .iacv_cmd = 0.0,
             .mdot_eng_demand_kgs = 0.045
         };
         for (int i = 0; i < 400; i++) {

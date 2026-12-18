@@ -32,6 +32,10 @@ void core_intake_init(IntakeAirState *st, ThrottleType throt, IdleSysType idle,
     c->throt_max_deg    = 90.0;
     c->etc_limp_deg     = 7.0;
     c->etc_tau_s        = 0.025;
+    c->etc_J            = 4.0e-4;
+    c->etc_b            = 0.020;
+    c->etc_k            = 0.30;
+    c->etc_Km           = 0.857; /* k/Km = 0.35 duty per unit theta */
 
     c->iacv_max_steps   = 200;
     c->iacv_area_max_m2 = 1.2e-4;  /* ~12.4 mm equivalent bore */
@@ -45,7 +49,12 @@ void core_intake_init(IntakeAirState *st, ThrottleType throt, IdleSysType idle,
     c->map_p_max_pa     = 2.5e5;   /* 250 kPa (2.5 bar MAP) */
 
     st->p_man_pa        = 101325.0;
-    st->throt_angle_deg = (throt == THROT_DIESEL_NONE) ? 90.0 : c->throt_min_deg;
+    /* ETC rests on its return spring at limp-home when unpowered */
+    st->throt_angle_deg = (throt == THROT_DIESEL_NONE) ? 90.0
+                        : (throt == THROT_ETC) ? c->etc_limp_deg : c->throt_min_deg;
+    st->throt_frac      = ia_clamp((st->throt_angle_deg - c->throt_min_deg) /
+                                   (c->throt_max_deg - c->throt_min_deg), 0.0, 1.0);
+    st->throt_vel_frac_s = 0.0;
 }
 
 double core_intake_orifice_mdot(double cd, double area_m2, double p_up_pa,
@@ -80,21 +89,61 @@ void core_intake_step(IntakeAirState *st, const IntakeSocketIn *in, double dt_s)
     double T_amb = (in->T_amb_K  > 200.0) ? in->T_amb_K  : 298.15;
     double cmd   = ia_clamp(in->throttle_cmd, 0.0, 1.0);
     double I_act = 0.0;
+    double etc_u_eff = 0.0;
 
     /* 1. Throttle Actuator Dynamics (Cable / ETC / Carb / Diesel-None) */
     double tgt_deg = c->throt_min_deg + cmd * (c->throt_max_deg - c->throt_min_deg);
     if (c->throt_type == THROT_DIESEL_NONE) {
         st->throt_angle_deg = c->throt_max_deg;
+        st->throt_frac = 1.0;
+        st->throt_vel_frac_s = 0.0;
     } else if (c->throt_type == THROT_ETC) {
-        if (c->fault_etc_limp || in->v_bus_V < 7.0) {
-            tgt_deg = c->etc_limp_deg;
-        } else {
-            I_act += 0.3 + 2.5 * fabs(tgt_deg - st->throt_angle_deg) / 90.0;
+        /* 2nd-order geared DC servo (normalized theta):
+         *   J*th'' + b*th' + k*(th - th_limp) = Km*u_eff
+         * u_eff = signed H-bridge duty, scaled by motor supply voltage.
+         * Open/short-gnd/key-off/fault_etc_limp => v_bus or duty is 0 at
+         * the motor, u_eff = 0 and the return spring drives th -> th_limp.
+         * Hard stops at th = 0 and th = 1 (inelastic: outward vel killed). */
+        double span = c->throt_max_deg - c->throt_min_deg;
+        double th_limp = ia_clamp((c->etc_limp_deg - c->throt_min_deg) / span, 0.0, 1.0);
+        double J  = (c->etc_J  > 1e-9) ? c->etc_J  : 4.0e-4;
+        double b  = (c->etc_b  > 0.0)  ? c->etc_b  : 0.020;
+        double kk = (c->etc_k  > 0.0)  ? c->etc_k  : 0.30;
+        double Km = (c->etc_Km > 0.0)  ? c->etc_Km : 0.857;
+        if (!c->fault_etc_limp && in->v_bus_V >= 7.0) {
+            double v_scale = ia_clamp(in->v_bus_V / 13.5, 0.0, 1.15);
+            etc_u_eff = ia_clamp(in->throttle_cmd, -1.0, 1.0) * v_scale;
+            /* Motor current through ~3 Ohm winding [ASSUMED: harness
+             * HPACT_ETC r_load = 3 Ohm] */
+            I_act += fabs(etc_u_eff) * in->v_bus_V / 3.0;
         }
-        double alpha = ia_clamp(dt_s / (c->etc_tau_s > 1e-4 ? c->etc_tau_s : 1e-4), 0.0, 1.0);
-        st->throt_angle_deg += alpha * (tgt_deg - st->throt_angle_deg);
+        int n_sub = (int)ceil(dt_s / 0.00025);
+        if (n_sub < 1) n_sub = 1;
+        if (n_sub > 400) n_sub = 400;
+        double h = dt_s / (double)n_sub;
+        for (int s = 0; s < n_sub; s++) {
+            double th = st->throt_frac;
+            double w  = st->throt_vel_frac_s;
+            double k1a = w;
+            double k1v = (Km * etc_u_eff - b * w - kk * (th - th_limp)) / J;
+            double k2a = w + 0.5 * h * k1v;
+            double k2v = (Km * etc_u_eff - b * k2a - kk * (th + 0.5 * h * k1a - th_limp)) / J;
+            double k3a = w + 0.5 * h * k2v;
+            double k3v = (Km * etc_u_eff - b * k3a - kk * (th + 0.5 * h * k2a - th_limp)) / J;
+            double k4a = w + h * k3v;
+            double k4v = (Km * etc_u_eff - b * k4a - kk * (th + h * k3a - th_limp)) / J;
+            th += (h / 6.0) * (k1a + 2.0 * k2a + 2.0 * k3a + k4a);
+            w  += (h / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v);
+            if (th < 0.0) { th = 0.0; if (w < 0.0) w = 0.0; }
+            if (th > 1.0) { th = 1.0; if (w > 0.0) w = 0.0; }
+            st->throt_frac = th;
+            st->throt_vel_frac_s = w;
+        }
+        st->throt_angle_deg = c->throt_min_deg + st->throt_frac * span;
     } else {
         st->throt_angle_deg = tgt_deg;
+        st->throt_frac = cmd;
+        st->throt_vel_frac_s = 0.0;
     }
 
     double th_rad = st->throt_angle_deg * (IA_PI / 180.0);
@@ -198,6 +247,9 @@ void core_intake_step(IntakeAirState *st, const IntakeSocketIn *in, double dt_s)
     o->dp_pipe_pa        = dp_p;
     o->dp_venturi_pa     = dp_vent;
     o->throt_angle_deg   = st->throt_angle_deg;
+    o->throt_frac        = st->throt_frac;
+    o->throt_vel_frac_s  = st->throt_vel_frac_s;
+    o->etc_u_eff         = etc_u_eff;
     o->A_throt_eff_m2    = A_throt;
     o->A_idle_eff_m2     = A_idle;
     o->mdot_maf_kgs      = m_maf;

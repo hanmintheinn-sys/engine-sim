@@ -95,6 +95,22 @@ static double cb_remove_mixture(CombustionState *st, double dm_out, double *dm_f
     return dm_out;
 }
 
+/* Combustion efficiency (M10 Task 5): cfg comb_eff is the warm,
+ * near-stoichiometric peak; rich operation leaves CO/HC unoxidized,
+ * very lean operation approaches the misfire limit, and cold walls
+ * quench the flame. [ASSUMED: rich slope 0.18 per unit lambda deficit,
+ * lean slope 0.10 beyond lambda 1.6, cold-wall up to -5% at 270 K.
+ * Misfire proper (lambda outside flammability, no spark) is handled by
+ * the burn trigger: unburned fuel leaves as mdot_hc_exh_kgs.] */
+static double cb_eta_comb(const CombustionCfg *c, double lambda_cycle,
+                          double T_wall_K) {
+    double lam = (lambda_cycle > 0.2 && lambda_cycle < 8.0) ? lambda_cycle : 1.0;
+    double f = 1.0 - 0.18 * cb_clamp(1.0 - lam, 0.0, 0.6)
+                   - 0.10 * cb_clamp(lam - 1.6, 0.0, 1.0)
+                   - 0.05 * cb_clamp((420.0 - T_wall_K) / 150.0, 0.0, 1.0);
+    return c->comb_eff * cb_clamp(f, 0.5, 1.0);
+}
+
 void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
     if (!st || !in || dt_s <= 0.0) return;
     const CombustionCfg *c = &st->cfg;
@@ -170,7 +186,7 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
     double L_i_eff = (in->A_int_eff_m2 > 0.0) ? (in->A_int_eff_m2 * inv_curtain) : 0.0;
     double L_e_eff = (in->A_exh_eff_m2 > 0.0) ? (in->A_exh_eff_m2 * inv_curtain) : 0.0;
 
-    double m_int_acc = 0.0, m_exh_acc = 0.0;
+    double m_int_acc = 0.0, m_exh_acc = 0.0, m_hc_exh_acc = 0.0;
     double Q_chem_acc = 0.0, Q_wall_acc = 0.0, h_w_acc = 0.0;
     double F_knock_peak = 0.0;
 
@@ -257,7 +273,7 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
                     st->m_fuel_unburned_kg -= dm_b;
                     st->m_air_kg           -= dm_a;
                     st->m_burned_kg        += dm_b + dm_a;
-                    dQ_chem = dm_b * c->lhv_J_kg * c->comb_eff;
+                    dQ_chem = dm_b * c->lhv_J_kg * cb_eta_comb(c, st->lambda_cycle, T_wall);
                     st->xb_prev = xb;
                 }
                 if (xb >= 0.995 || dth > dur * 1.25) {
@@ -312,7 +328,7 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
                     st->m_fuel_unburned_kg -= dm_b;
                     st->m_air_kg           -= dm_a;
                     st->m_burned_kg        += dm_b + dm_a;
-                    dQ_chem = dm_b * c->lhv_J_kg * c->comb_eff;
+                    dQ_chem = dm_b * c->lhv_J_kg * cb_eta_comb(c, st->lambda_cycle, T_wall);
                 }
                 st->xb_prev = xb;
                 if (dth > d_df * 1.25 && st->m_fuel_unburned_kg < 1e-10) {
@@ -383,7 +399,9 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
         }
 
         if (mdot_exh >= 0.0) {
-            double dm_e = cb_remove_mixture(st, mdot_exh * dt_sub, NULL);
+            double dm_f_exh = 0.0;
+            double dm_e = cb_remove_mixture(st, mdot_exh * dt_sub, &dm_f_exh);
+            m_hc_exh_acc += dm_f_exh / dt_sub; /* unburned HC out (misfire/rich) */
             dH_flow -= dm_e * h_cyl;
         } else {
             double dm_rev = (-mdot_exh) * dt_sub;
@@ -437,6 +455,8 @@ void core_comb_step(CombustionState *st, const CombSocketIn *in, double dt_s) {
     o->F_gas_piston_N   = (st->p_cyl_pa - 101325.0) * A_pist;
     o->mdot_int_kgs     = m_int_acc * inv_sub;
     o->mdot_exh_kgs     = m_exh_acc * inv_sub;
+    o->mdot_hc_exh_kgs  = m_hc_exh_acc * inv_sub;
+    o->eta_comb_actual  = cb_eta_comb(c, st->lambda_cycle, T_wall);
     o->T_exh_out_K      = st->T_cyl_K;
     o->Q_chem_W         = Q_chem_acc * inv_sub;
     o->Q_wall_W         = Q_w_avg;

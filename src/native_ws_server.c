@@ -51,6 +51,7 @@ extern double        wasm_get_tps(void);
 extern double        wasm_get_inj_pulse_s(void);
 extern double        wasm_get_ign_dwell_s(void);
 extern double        wasm_get_etc_duty(void);
+extern double        wasm_cl_get_dbw(int idx);
 extern double        wasm_get_wg_duty(void);
 extern double        wasm_get_p_inj_pa(void);
 extern int           wasm_get_wiebe_terms(void);
@@ -562,7 +563,7 @@ static int ws_stream_snapshot(uint32_t executed_steps)
     sec5j_bytes   = 8u + (size_t)ev_cnt * sizeof(SimEvent);
     total_bytes   = SIM5_FIXED_BYTES + pose_bytes + trace_bytes + scope_bytes + audio_bytes +
                     dtc_ext_bytes + sil_ext_bytes + run_bytes + bm_bytes +
-                    sec5i_bytes + sec5j_bytes;
+                    sec5i_bytes + sec5j_bytes + 64u + 48u; /* 5k DBW 8xf64 + 5l plume 6xf64 */
 
     /* Single upfront total-packet byte-budget guard (fail-closed, zero partial writes) */
     if (total_bytes > WS_TX_BUF_CAP) {
@@ -768,6 +769,14 @@ static int ws_stream_snapshot(uint32_t executed_steps)
         memcpy(g_ws_tx + off, ev_ptr, ev_bytes);
         off += ev_bytes;
     }
+
+    /* 5k. M10 DBW diag (8 x f64: APP, ETC tgt, duty, TPS, Vapp1/2, Vtps1/2).
+     * Trailing section: fixed 1936 B header/blocks unchanged. */
+    for (i = 0; i < 8; ++i) put_f64(g_ws_tx, &off, wasm_cl_get_dbw(i));
+
+    /* 5l. M10 plume diag (6 x f64: collector wave Pa, T_amb K, soot/oil/
+     * white tailpipe mdot kg/s, dp_dpf Pa). Trailing; header unchanged. */
+    for (i = 10; i < 16; ++i) put_f64(g_ws_tx, &off, wasm_cl_get_extra_telem(i));
 
     if (off != total_bytes || ws_send_frame(g_ws_fd, 0x02u, g_ws_tx, off) != 0) {
         ws_close_client();

@@ -86,6 +86,20 @@ typedef struct {
     double  limp_boost_max_pa;    /* Pa (abs), limp-home boost cap (1.15 bar) */
     double  limp_rail_max_pa;     /* Pa, limp-home CRDI rail cap (600 bar)    */
 
+    /* ETC position servo PID (feedback = decoded TPS fraction) */
+    double  etc_kp;               /* duty per unit position error             */
+    double  etc_ki;               /* duty per (unit error * s)                */
+    double  etc_kd;               /* duty per (unit/s) TPS velocity           */
+    double  etc_ff_per_frac;      /* duty feedforward per unit theta (k/Km)   */
+    double  etc_theta_limp;       /* -, spring limp position fraction         */
+
+    /* X-tau wall-wetting transient compensation (PFI only; 0 = off).
+     * ECU-side Aquino inverse + film observer, mirroring legacy path:
+     * mdot_inj = (mdot_des - m_film_obs/tau) / (1 - X). Without it the
+     * plant film (M10) makes every tip-in run lean (lambda ~1.4). */
+    double  ww_x;                 /* -, fraction of injected fuel to film     */
+    double  ww_tau_s;             /* s, film evaporation time constant        */
+
     /* ECU NVM Crank / Cylinder Firing Geometry Calibration */
     double  ckp_tdc_offset_deg;   /* deg, CKP gap-to-Cyl0-TDC NVM offset      */
     double  fire_offset_deg[16];  /* deg [0, 720), per-cyl firing offsets     */
@@ -106,6 +120,8 @@ typedef struct {
     double  lambda_meas;          /* -, wideband O2 measured lambda           */
     double  p_boost_pa;           /* Pa (abs), compressor outlet pressure     */
     double  p_rail_pa;            /* Pa (gauge), fuel rail pressure           */
+    double  tps_frac;             /* -, [0,1] decoded TPS1 position feedback  */
+    int32_t tps_valid;            /* 1 = TPS1/2 correlation + range plausible */
 } EcuCtrlSocketIn;
 
 /* Decoupled Socket Link — Outputs to Engine Actuators / Harness */
@@ -121,10 +137,15 @@ typedef struct {
     double  stft;                 /* -, short-term fuel trim [-0.25, +0.25]   */
     double  ltft;                 /* -, long-term fuel trim  [-0.20, +0.20]   */
     double  idle_rpm_target;      /* RPM, active idle speed target            */
-    double  etc_cmd;              /* -, [0, 1] electronic throttle command    */
+    double  etc_cmd;              /* -, [0, 1] ETC target position (slewed)   */
+    double  etc_duty;             /* -, [-1,1] signed H-bridge duty to motor  */
+    double  etc_err;              /* -, target - TPS feedback                 */
+    double  pedal_est_frac;       /* -, [0,1] APP-decoded pedal (post-derate) */
+    double  tps_meas_frac;        /* -, [0,1] TPS feedback as seen by ECU     */
     double  iacv_cmd;             /* -, [0, 1] idle air bypass valve command  */
     double  p_boost_tgt_pa;       /* Pa (abs), target boost pressure          */
     double  wg_cmd;               /* -, [0, 1] wastegate duty (1=open)        */
+    double  egr_cmd;              /* -, [0, 1] EGR valve opening schedule      */
     double  p_rail_tgt_pa;        /* Pa (gauge), target CRDI/GDI rail press   */
     double  scv_duty;             /* -, [0, 1] HP pump SCV command            */
     double  prv_setpoint_pa;      /* Pa (gauge), rail PRV relief setpoint     */
@@ -144,6 +165,11 @@ typedef struct {
     double           idle_prev_err;
     double           wg_i;
     double           scv_i;
+    double           etc_i;
+    double           etc_target_slewed;
+    double           etc_prev_tps;
+    double           etc_vel_est;
+    double           m_film_obs_kg; /* ECU estimate of port film per cyl     */
     int32_t          rev_cut_latched;
     int32_t          _pad0;
     EcuCtrlSocketOut out;

@@ -104,8 +104,21 @@ void core_pr_step(PistonRingState *st, const PistonRingSocketIn *in, double dt_s
     double wear_rate   = k_archard * p_contact * v_abs;
     st->liner_wear_accum_m += wear_rate * dt_s;
 
+    /* Oil transport past the ring pack (M10 Task 4): the oil-control
+     * ring scrapes a hydrodynamic film h ~ sqrt(mu*v/p_contact)
+     * [ASSUMED: coefficient 5.8e-3 giving h~2 um at mu=0.01 Pa.s,
+     * v=5 m/s, p_contact=4.2e5 Pa]; swept volume rate pi*D*h*v times
+     * the fraction passing the ring pack.
+     * wear and a stuck ring raise the passing fraction by orders of
+     * magnitude [ASSUMED: healthy 2e-5, +3e-3*wear^2, +5e-3 stuck].
+     * This Q_oil is
+     * the blue-smoke source term — no extinction-coefficient boost. */
+    double h_film = 5.8e-3 * sqrt(mu_oil * v_abs
+                                  / (p_contact > 1.0e4 ? p_contact : 1.0e4));
+    double f_pass = 2.0e-5 + 3.0e-3 * wear_f * wear_f
+                  + (c->fault_ring_stuck ? 5.0e-3 : 0.0);
     double Q_oil_burn  = (oil_f > 0.0)
-                       ? (1.0e-11 * v_abs * (1.0 + 10.0 * wear_f + (c->fault_ring_stuck ? 20.0 : 0.0)))
+                       ? (PR_PI * bore_eff * h_film * v_abs * f_pass * oil_f)
                        : 0.0;
 
     o->clearance_hot_m    = clr_rad;

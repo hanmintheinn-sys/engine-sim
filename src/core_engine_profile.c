@@ -587,14 +587,14 @@ void core_profile_init_builtin(EngineProfilePOD *pod, int layout, int is_diesel)
     pod->exhaust_plenum_vol_m3     = 0.0020;
     pod->cfl_target                = 0.80;
     pod->max_substeps              = 64;
-    pod->in_runner_n_cells         = 6;
+    pod->in_runner_n_cells         = 8;
     pod->in_runner_enable_friction = 1;
-    pod->in_runner_enable_wall_ht  = 0;
+    pod->in_runner_enable_wall_ht  = 1;
     pod->in_runner_length_m        = 0.35;
     pod->in_runner_diam_m          = 0.044;
     pod->in_runner_roughness_m     = 0.0;
     pod->in_runner_wall_temp_K     = 330.0;
-    pod->ex_runner_n_cells         = 6;
+    pod->ex_runner_n_cells         = 8;
     pod->ex_runner_enable_friction = 1;
     pod->ex_runner_enable_wall_ht  = 1;
     pod->ex_runner_length_m        = 0.45;

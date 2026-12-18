@@ -199,19 +199,36 @@ static void ecu_run_diag_10ms(EcuFoundationState *st, const EcuSocketIn *in) {
     ecu_update_dtc(st, DTC_VBATT_LOW,   st->adc[ECU_ADC_VBATT].fault_range, 0);
     ecu_update_dtc(st, DTC_WDT_TIMEOUT, st->cpu.wdt_reset_flag,             1);
 
-    /* Dual TPS1 + TPS2 correlation: v_tps1 + v_tps2 must equal ~5.0 V */
+    /* Dual TPS1 + TPS2 correlation: v_tps1 + v_tps2 must equal ~5.0 V.
+     * APP1/2 same complementary-track check. ETC stuck = TPS not tracking
+     * the ECU's own target (open/short/stuck plate): |err| > 0.22 sustained
+     * 400 ms (40 x 10 ms) so WOT slew transients (err < 0.1) never trip. */
     double tps_sum = st->adc[ECU_ADC_TPS1].v_filt_V + st->adc[ECU_ADC_TPS2].v_filt_V;
     int tps_fault  = (fabs(tps_sum - 5.0) > 0.45) ||
                      st->adc[ECU_ADC_TPS1].fault_range ||
                      st->adc[ECU_ADC_TPS2].fault_range;
+    int app_fault  = 0;
     if (in->diag_en_mask & ECU_DIAG_EN_APP) {
         double app_sum = st->adc[ECU_ADC_APP1].v_filt_V + st->adc[ECU_ADC_APP2].v_filt_V;
-        int app_fault  = (fabs(app_sum - 5.0) > 0.45) ||
-                         st->adc[ECU_ADC_APP1].fault_range ||
-                         st->adc[ECU_ADC_APP2].fault_range;
-        tps_fault = tps_fault || app_fault;
+        app_fault  = (fabs(app_sum - 5.0) > 0.45) ||
+                     st->adc[ECU_ADC_APP1].fault_range ||
+                     st->adc[ECU_ADC_APP2].fault_range;
     }
-    ecu_update_dtc(st, DTC_TPS_CORR, tps_fault, 1);
+    {
+        double tps_meas = ecu_fnd_clamp((st->adc[ECU_ADC_TPS1].v_filt_V - 0.5) / 4.0,
+                                        0.0, 1.0);
+        double track_err = fabs(ecu_fnd_clamp(in->etc_target_frac, 0.0, 1.0) - tps_meas);
+        if (!tps_fault && !in->is_diesel && track_err > 0.22) {
+            if (st->diag.etc_stuck_cnt < 1000) st->diag.etc_stuck_cnt++;
+        } else if (st->diag.etc_stuck_cnt > 0) {
+            st->diag.etc_stuck_cnt--;
+        }
+        st->diag.etc_stuck_fault = (st->diag.etc_stuck_cnt >= 40) ? 1 : 0;
+    }
+    st->diag.app_fault = app_fault;
+    st->diag.tps_fault = tps_fault;
+    ecu_update_dtc(st, DTC_TPS_CORR,
+                   tps_fault || app_fault || st->diag.etc_stuck_fault, 1);
 
     if (st->cfg.cmp_ref_rise_deg >= 0.0) {
         int running_sync = (st->sync.mode != ECU_SYNC_NONE && st->sync.rpm > 150.0) ? 1 : 0;

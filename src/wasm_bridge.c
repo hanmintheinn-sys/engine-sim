@@ -228,6 +228,20 @@ static double compute_cl_exhaust_audio_sample(void)
         return 0.0;
     }
 
+    if (g_cl.enable_1d_euler) {
+        /* M10: 1D on -> exhaust collector wave tap only. The wave is the
+         * mean right-running characteristic (p-p_exh)+rho*a*u at each
+         * exhaust runner outlet, DC-removed in cl_step_1d_runners; its
+         * spectrum carries the firing harmonics physically. No synthetic
+         * dp*lift/mdot fallback while 1D is on. Scale [ASSUMED: audio
+         * gain only, ~1e4 Pa wave -> ~0.3 FS]. */
+        double x_wave = g_cl.sock_next.exhaust_collector_wave_pa / 6.0e4;
+        if (!isfinite(x_wave) || omega_abs < 3.0) {
+            return 0.0;
+        }
+        return x_wave * core_clamp((omega_abs - 3.0) / 7.0, 0.0, 1.0);
+    }
+
     for (k = 0; k < n_cyl; ++k) {
         double lift_ex = g_cl.pose[k].lift_ex;
         double p_cyl   = g_cl.sock_next.p_cyl_pa[k];
@@ -589,9 +603,17 @@ uint32_t wasm_get_flags(void)
         if (g_cl.sock_next.smoke_out.dpf_clogged_flag || g_cl_telem.opacity_pct > 25.0) {
             f |= (uint32_t)SIM_WARN_SMOKE_LIMIT;
         }
-        if (g_cl.sock_next.exh_out.overboost_flag) {
+        if (g_cl.sock_next.exh_out.surge_flag) {
             f |= (uint32_t)SIM_WARN_TURBO_SURGE;
         }
+        if (g_cl.sock_next.exh_out.overboost_flag) {
+            f |= (uint32_t)SIM_WARN_OVERBOOST;
+        }
+        if (g_cl.cooling.overheat_flag || g_cl.cooling.boiling_flag) {
+            f |= (uint32_t)SIM_WARN_THERMAL;
+        }
+        /* SIM_WARN_CFL_SAT / SIM_WARN_KNOCK already surface via
+         * g_cl_telem.flags (= cl->flags) and any_knock above. */
         return f;
     }
     return g_sim.flags;
@@ -724,7 +746,7 @@ EMSCRIPTEN_KEEPALIVE
 double wasm_get_tps(void)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
-        return g_cl_telem.etc_cmd;
+        return g_cl_telem.tps_frac; /* actual butterfly, not target */
     }
     return g_sim.ecu.tps_actual;
 }
@@ -751,9 +773,41 @@ EMSCRIPTEN_KEEPALIVE
 double wasm_get_etc_duty(void)
 {
     if (g_active_mode == 1 && g_cl_initialized) {
-        return g_cl_telem.etc_cmd;
+        return g_cl_telem.etc_duty; /* signed H-bridge duty */
     }
     return g_sim.ecu.etc_duty;
+}
+
+/* M10 DBW diag: 0 APP frac, 1 ETC target, 2 ETC duty, 3 TPS frac,
+ * 4/5 APP1/2 V, 6/7 TPS1/2 V (harness pins as seen by ECU) */
+EMSCRIPTEN_KEEPALIVE
+double wasm_cl_get_dbw(int idx)
+{
+    if (g_active_mode == 1 && g_cl_initialized) {
+        switch (idx) {
+            case 0: return g_cl_telem.app_frac;
+            case 1: return g_cl_telem.etc_cmd;
+            case 2: return g_cl_telem.etc_duty;
+            case 3: return g_cl_telem.tps_frac;
+            case 4: return g_cl_telem.v_app1_V;
+            case 5: return g_cl_telem.v_app2_V;
+            case 6: return g_cl_telem.v_tps1_V;
+            case 7: return g_cl_telem.v_tps2_V;
+            default: return 0.0;
+        }
+    }
+    if (!g_initialized) return 0.0;
+    switch (idx) {
+        case 0: return g_sim.app_pedal;
+        case 1: return g_sim.ecu.tps_target;
+        case 2: return g_sim.ecu.etc_duty;
+        case 3: return g_sim.ecu.tps_actual;
+        case 4: return 0.5 + 4.0 * g_sim.app_pedal;
+        case 5: return 4.5 - 4.0 * g_sim.app_pedal;
+        case 6: return g_sim.ecu.sensors.tps_sens.track1.v_raw;
+        case 7: return g_sim.ecu.sensors.tps_sens.track2.v_raw;
+        default: return 0.0;
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -1835,6 +1889,13 @@ double wasm_cl_get_extra_telem(int idx)
         case 7:  return g_cl.ecu_ctrl.out.ign_adv_deg;
         case 8:  return g_cl.ecu_ctrl.out.inj_pw_s * 1.0e3;
         case 9:  return g_cl.comb[0].out.p_cyl_pa * 1.0e-5;
+        /* M10 Task 4 plume drive: collector wave + species mass flows */
+        case 10: return g_cl.sock_next.exhaust_collector_wave_pa;
+        case 11: return g_cl.sock_next.env_out.T_amb_K;
+        case 12: return g_cl.smoke.out.mdot_soot_tailpipe_kgs;
+        case 13: return g_cl.smoke.out.mdot_oil_smoke_kgs;
+        case 14: return g_cl.smoke.out.mdot_white_smoke_kgs;
+        case 15: return g_cl.smoke.out.dp_dpf_pa;
         default: return 0.0;
     }
 }

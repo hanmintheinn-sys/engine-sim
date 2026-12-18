@@ -47,7 +47,15 @@ typedef struct {
     double  throt_min_deg;       /* deg, closed mechanical stop (~2.0 deg)   */
     double  throt_max_deg;       /* deg, WOT angle (90.0 deg)                */
     double  etc_limp_deg;        /* deg, spring limp-home angle (~7.0 deg)   */
-    double  etc_tau_s;           /* s, ETC actuator response time (~0.025 s) */
+    double  etc_tau_s;           /* s, legacy field, unused by 2nd-order ETC */
+    /* ETC geared DC servo, normalized theta in [0,1] over [min,max] deg:
+     * J*th'' + b*th' + k*(th-th_limp) = Km*u, u = signed H-bridge duty.
+     * [ASSUMED: J from legacy servo; b gives zeta~0.91; k/Km=0.35 so WOT
+     *  hold duty ~0.33 at 13.5 V, typical ETC hold-current range] */
+    double  etc_J;               /* kg*m^2 equiv, reflected inertia (norm)   */
+    double  etc_b;               /* N*m*s/rad equiv, damping (norm)          */
+    double  etc_k;               /* N*m/rad equiv, return-spring rate (norm) */
+    double  etc_Km;              /* N*m equiv per unit duty @13.5 V (norm)   */
 
     /* Idle Air Control (IACV / Wax / Screw) */
     int32_t iacv_max_steps;      /* steps, stepper full-open (e.g. 200)      */
@@ -77,7 +85,8 @@ typedef struct {
     double  T_amb_K;             /* K, ambient / intake air temperature      */
     double  T_coolant_K;         /* K, coolant temp (for wax thermo valve)   */
     double  v_bus_V;             /* V, electrical bus supply voltage         */
-    double  throttle_cmd;        /* -, [0, 1] pedal/ETC/cable command        */
+    double  throttle_cmd;        /* cable/carb: [0,1] position; ETC: [-1,1]
+                                    signed H-bridge duty (post-harness)     */
     double  iacv_cmd;            /* -, [0, 1] PWM duty or normalized steps   */
     double  mdot_eng_demand_kgs; /* kg/s, engine cylinder pumping demand     */
 } IntakeSocketIn;
@@ -92,6 +101,9 @@ typedef struct {
     double  dp_venturi_pa;       /* Pa, carb venturi signal (if FAL_CARB)    */
 
     double  throt_angle_deg;     /* deg, actual throttle butterfly angle     */
+    double  throt_frac;          /* -, [0,1] normalized butterfly position   */
+    double  throt_vel_frac_s;    /* 1/s, butterfly angular velocity (norm)   */
+    double  etc_u_eff;           /* -, duty actually applied to ETC motor     */
     double  A_throt_eff_m2;      /* m^2, effective throttle flow area        */
     double  A_idle_eff_m2;       /* m^2, effective idle bypass flow area     */
 
@@ -114,6 +126,8 @@ typedef struct {
     IntakeAirCfg    cfg;
     double          p_man_pa;
     double          throt_angle_deg;
+    double          throt_frac;      /* -, ETC servo state theta [0,1]       */
+    double          throt_vel_frac_s;/* 1/s, ETC servo state theta'          */
     IntakeSocketOut out;
 } IntakeAirState;
 

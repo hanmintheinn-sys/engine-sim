@@ -21,6 +21,6 @@
 
 ## 5. Workstream A / B Build Targets & Runtime Invariants
 - Verification & build targets: `make all`, `make server`, `make wasm`, `make audit`, `make test` (`P/T/K/E`), `make test_3a`, `make test_4a`, `make test_4b`, `make test_5c`, `make test_ws_a`, `make test_ws_b`, `make test_wasm`, `make test_server`, plus `verification/verify_phase3_5c.py`.
-- 1D Runner & CFL invariants (Workstream A): `PIPE_MIN_RUNNER_CELLS = 4`, 6-cell SI/CI intake & exhaust runners, `max_substeps = 64`, final-substep ceiling `CFL <= 0.95` latching `SIM_WARN_CFL_SAT` (`1u << 17`).
+- 1D Runner & CFL invariants (Workstream A): `PIPE_MIN_RUNNER_CELLS = 4`, 8-cell default SI/CI intake & exhaust runners (M10: deterministic adaptive 8->6 only n_cyl>=8 & rpm>=4500, back at <=3800, conservative remap), `max_substeps = 64`, final-substep ceiling `CFL <= 0.95` latching `SIM_WARN_CFL_SAT` (`1u << 17`).
 - Extended OBD-II & Harness invariants: `ECU_DTC_MAX = 18` (`17` active DTCs `1..17`), `HPIN_CLT` differential 2-wire NTC return (`is_differential = 1` in `sim_cl_reset`), adaptive knock-mode substepping in `core_block_head.c` (`dt_stab = 0.5 / omega_n`, `sub` in `[8, 8192]`) with `!isfinite` guards in `es_clamp` and `hr_clamp`.
 - Native ARM64 `SIM5` v1 WebSocket vs. WASM parity invariants (Workstream B): `1936 B` fixed telemetry header/blocks (`5a..5f` trailing sections with extended DTCs `8..dtcMax-1` + extended SIL `6..10`), `24 B` LE commands `CMD_*` `1..20`, strict payload bounds checks before heap writes, and zero missing/stubbed `_wasm_*`/`_ws_*` methods in `web/ws_bridge.js`.
