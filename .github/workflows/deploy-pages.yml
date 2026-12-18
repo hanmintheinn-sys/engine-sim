@@ -31,7 +31,7 @@ jobs:
             cp -R profiles/. _site/profiles/
           fi
           touch _site/.nojekyll
-          ls -la _site _site/profiles
+          ls -la _site; ls -la _site/profiles 2>/dev/null || true
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

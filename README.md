@@ -4,7 +4,7 @@ Zero-malloc ISO C99 + WebAssembly + Three.js 4-stroke internal combustion engine
 
 ## Live Demo (GitHub Pages — Static WASM Mode)
 Once GitHub Pages is enabled (`Settings -> Pages -> Source: GitHub Actions`), open:
-`https://hanmintheinn-sys.github.io/engine-sim/`
+[Live Demo](https://hanmintheinn-sys.github.io/engine-sim/)
 
 ## Key Capabilities (M10 Physical Realism)
 - **Drive-by-Wire (DBW) Chain:** Dual-track `APP1/APP2` -> Harness fault model -> ECU ADC plausibility -> closed-loop ETC PID (`[-1, 1]` H-bridge duty) -> 2nd-order RK4 geared DC throttle servo + mechanical limp spring -> `TPS1/TPS2` feedback.
