@@ -58,6 +58,7 @@ typedef struct {
     double  lambda_actual;       /* -, exhaust equivalence ratio (1.0=stoich) */
     double  wg_cmd;              /* -, [0, 1] ECU wastegate duty (1=open)     */
     double  egr_cmd;             /* -, [0, 1] ECU EGR valve opening           */
+    double  dp_dpf_pa;           /* Pa, DPF pressure drop (smoke socket)      */
 } ExhaustSocketIn;
 
 /* Decoupled Socket Link — Outputs back to Combustion, Intake & ECU */
@@ -65,6 +66,7 @@ typedef struct {
     double  p_exh_man_pa;        /* Pa (abs), pre-turbine exhaust pressure    */
     double  p_post_turb_pa;      /* Pa (abs), post-turbine / pre-cat pressure */
     double  dp_cat_pa;           /* Pa, catalytic converter pressure drop     */
+    double  dp_dpf_pa;           /* Pa, DPF pressure drop applied downstream  */
     double  p_boost_pa;          /* Pa (abs), compressor outlet boost press   */
     double  T_comp_out_K;        /* K, compressor outlet air temperature      */
     double  omega_turbo_rads;    /* rad/s, turbocharger shaft speed           */

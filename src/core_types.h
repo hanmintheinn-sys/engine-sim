@@ -76,6 +76,8 @@ typedef enum {
     SIM_WARN_ETC_FAULT    = (1u << 15), /* 0x00008000u: ETC limp fallback */
     SIM_WARN_SAFE_BOOT    = (1u << 16), /* 0x00010000u: ECU disabled / safe-boot */
     SIM_WARN_CFL_SAT      = (1u << 17), /* 0x00020000u: 1D CFL substep cap saturated */
+    SIM_WARN_OVERBOOST    = (1u << 18), /* 0x00040000u: p_boost > p_overboost_pa */
+    SIM_WARN_THERMAL      = (1u << 19), /* 0x00080000u: coolant overheat/boiling */
     /* Fatal errors (bits 24..25) */
     SIM_ERR_NAN           = (1u << 24), /* 0x01000000u: non-finite state abort */
     SIM_ERR_CONFIG        = (1u << 25)  /* 0x02000000u: invalid static config */

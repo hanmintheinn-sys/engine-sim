@@ -150,6 +150,14 @@ int core_pipe1d_init_runner(Pipe1D *p, double L, double D, int n_cells,
                             double p_init, double T_init, double u_init,
                             double gamma, double R_gas);
 
+/* Conservative FVM remap to n_new uniform cells over same L (M10 adaptive
+ * runners): U_new_j = sum_i (overlap_len_ij/dx_new) * U_old_i for each of
+ * rho/rhou/rhoE, so mass/momentum/energy integrals are conserved exactly
+ * (to round-off) and every new cell is a convex combination of old cells
+ * (no new extrema/spike). Zero heap allocation (U1 scratch). Returns 0 ok, -1 invalid
+ * (state untouched). Ghosts refreshed, totals recomputed. */
+int core_pipe1d_remap_cells(Pipe1D *p, int n_new);
+
 /* Compute primitive state (rho, u, p, T, a) for array cell g. */
 void core_pipe1d_cell_prim(const Pipe1D *p, const double *U, int g,
                            double *rho, double *u, double *press,

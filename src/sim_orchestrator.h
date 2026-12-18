@@ -170,7 +170,10 @@ typedef enum {
     CL_FAULT_PULLEY_DELAM        = 20,
     CL_FAULT_BAL_BELT_BROKEN     = 21,
     CL_FAULT_BAL_PHASE_180       = 22,
-    CL_FAULT_MOUNT_TORN          = 23
+    CL_FAULT_MOUNT_TORN          = 23,
+    CL_FAULT_AIR_FILTER_CLOG     = 24, /* value = clog fraction [0,0.99] */
+    CL_FAULT_TURBO_SEAL_LEAK     = 25, /* oil past turbo shaft seal */
+    CL_FAULT_DPF_REMOVED         = 26  /* DPF gutted/bypassed */
 } SimClEngineFaultId;
 
 /* Double-buffered Socket Snapshot (read from sock_cur, write to sock_next) */
@@ -289,7 +292,14 @@ typedef struct {
     double   p_oil_pa;
     double   opacity_pct;
     double   v_batt_V;
-    double   etc_cmd;
+    double   etc_cmd;          /* ETC target fraction (compat name) */
+    double   app_frac;         /* APP-decoded pedal fraction        */
+    double   etc_duty;         /* signed H-bridge duty [-1,1]       */
+    double   tps_frac;         /* actual butterfly fraction         */
+    double   v_app1_V;
+    double   v_app2_V;
+    double   v_tps1_V;
+    double   v_tps2_V;
     double   throt_angle_deg;
     double   wg_cmd;
     double   stft;
@@ -394,8 +404,11 @@ typedef struct {
     double                acc_10ms_exh_enthalpy;
     double                acc_10ms_fuel_kg;
     double                acc_10ms_gasket_heat_J;
+    double                acc_10ms_hc_kg; /* unburned HC out, smoke socket */
+    int32_t               fault_turbo_seal; /* M10 blue-smoke oil path */
     double                ign_pri_hold_s;
     double                inj_ckt_hold_s;
+    double                inj_off_diag_s[16]; /* off-state overcurrent persistence */
     double                acc_1ms_ecu_rpm_sum;
     int32_t               acc_1ms_ecu_rpm_cnt;
     int32_t               enable_1d_euler;
@@ -459,6 +472,14 @@ typedef struct {
     double                run_ex_diam_m;
     double                run_ex_roughness_m;
     double                run_ex_wall_temp_K;
+    /* M10 adaptive runners: 1 while 8->6 reduced (n_cyl>=8, rpm hysteresis) */
+    int32_t               run_adaptive_reduced;
+    int32_t               _pad_adapt0;
+    /* M10 X-tau PFI wall film (Aquino): per-cyl film mass + params.
+     * Active only for SI port injection; bypassed for GDI/CI. */
+    double                ww_x;
+    double                ww_tau_s;
+    double                m_film_kg[KIN_MAX_CYL];
 
     /* Layer 4 Knock Bandpass & Short-VBATT DC-Rail Guard */
     double                ecu_knock_dc_V;

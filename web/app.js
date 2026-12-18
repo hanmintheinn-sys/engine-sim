@@ -151,6 +151,9 @@ const ENG_FAULTS = [
     { id: 21, name: 'CL_FAULT_BAL_BELT_BROKEN' },
     { id: 22, name: 'CL_FAULT_BAL_PHASE_180' },
     { id: 23, name: 'CL_FAULT_MOUNT_TORN' },
+    { id: 24, name: 'CL_FAULT_AIR_FILTER_CLOG' },
+    { id: 25, name: 'CL_FAULT_TURBO_SEAL_LEAK' },
+    { id: 26, name: 'CL_FAULT_DPF_REMOVED' },
 ];
 
 const ui = {
@@ -233,6 +236,8 @@ const ui = {
     gTurbo: document.getElementById('g-turbo'),
     barTurbo: document.getElementById('bar-turbo'),
     gTps: document.getElementById('g-tps'),
+    gEtc: document.getElementById('g-etc'),
+    dbwDiag: document.getElementById('dbw-diag'),
     barTps: document.getElementById('bar-tps'),
     gFpin: document.getElementById('g-fpin'),
     gFpinPk: document.getElementById('g-fpin-pk'),
@@ -327,7 +332,7 @@ const state = {
     visc: 0.0002,
     boostBar: 1.60,
     acClutchCmd: 0,
-    smokeDemoMode: 0,
+    smokeFaultPreset: 0,
     gndCorroded: 0,
     tpsSwapped: 0,
     activeEngFaults: new Map(),
@@ -394,30 +399,45 @@ const procTextures = {
 function getSmokeTexture() {
     if (procTextures.smoke) return procTextures.smoke;
     const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
+    c.width = 256;
+    c.height = 256;
     const ctx = c.getContext('2d');
-    ctx.clearRect(0, 0, 128, 128);
-
-    const lobes = [
-        { x: 64, y: 64, r: 58, a: 0.48 },
-        { x: 50, y: 58, r: 36, a: 0.34 },
-        { x: 78, y: 56, r: 34, a: 0.32 },
-        { x: 60, y: 78, r: 38, a: 0.30 },
-        { x: 74, y: 74, r: 32, a: 0.28 },
-    ];
-    for (const lb of lobes) {
-        const g = ctx.createRadialGradient(lb.x, lb.y, 2, lb.x, lb.y, lb.r);
-        g.addColorStop(0.0, `rgba(255,255,255,${lb.a})`);
-        g.addColorStop(0.45, `rgba(255,255,255,${lb.a * 0.55})`);
-        g.addColorStop(0.78, `rgba(255,255,255,${lb.a * 0.16})`);
-        g.addColorStop(1.0, 'rgba(255,255,255,0.0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(lb.x, lb.y, lb.r, 0, Math.PI * 2);
-        ctx.fill();
+    const img = ctx.createImageData(256, 256);
+    // Deterministic value-noise fBm billow (M10 Task 4): 5 octaves of
+    // hashed lattice noise, radial falloff so sprite edges vanish.
+    // Init-time only; the per-frame plume path allocates nothing.
+    function hash2(ix, iy) {
+        let h = (ix * 374761393 + iy * 668265263) | 0;
+        h = (h ^ (h >> 13)) | 0;
+        h = Math.imul(h, 1274126177);
+        return ((h ^ (h >> 16)) >>> 0) / 4294967295.0;
     }
-
+    function vnoise(x, y) {
+        const ix = Math.floor(x), iy = Math.floor(y);
+        const fx = x - ix, fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+        const a = hash2(ix, iy), b = hash2(ix + 1, iy);
+        const cc = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+        return a + (b - a) * ux + (cc - a) * uy + (a - b - cc + d) * ux * uy;
+    }
+    for (let y = 0; y < 256; y++) {
+        for (let x = 0; x < 256; x++) {
+            const nx = x / 256, ny = y / 256;
+            let f = 0, amp = 0.55, fr = 3.0;
+            for (let o = 0; o < 5; o++) {
+                f += amp * vnoise(nx * fr + o * 17.3, ny * fr + o * 9.1);
+                amp *= 0.52; fr *= 2.13;
+            }
+            const dx = nx - 0.5, dy = ny - 0.5;
+            const r2 = (dx * dx + dy * dy) * 4.0;
+            const fall = Math.max(0, 1 - r2);
+            const alpha = Math.pow(fall, 1.35) * Math.min(1, Math.max(0, (f - 0.18) * 1.9));
+            const idx = (y * 256 + x) * 4;
+            img.data[idx] = 255; img.data[idx + 1] = 255; img.data[idx + 2] = 255;
+            img.data[idx + 3] = Math.round(255 * alpha);
+        }
+    }
+    ctx.putImageData(img, 0, 0);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     procTextures.smoke = tex;
@@ -561,6 +581,10 @@ const smokeSys = {
     cg: new Float32Array(SMOKE_POOL_SIZE),
     cb: new Float32Array(SMOKE_POOL_SIZE),
     alpha0: new Float32Array(SMOKE_POOL_SIZE),
+    species: new Uint8Array(SMOKE_POOL_SIZE), /* 0 black, 1 blue, 2 white */
+    tempK: new Float32Array(SMOKE_POOL_SIZE),
+    size: new Float32Array(SMOKE_POOL_SIZE),
+    seed: new Float32Array(SMOKE_POOL_SIZE),
 };
 
 function fastRand() {
@@ -607,47 +631,43 @@ function resetSmokePool() {
     }
 }
 
-function spawnSmokeParticle(exX, exY, exZ, dirX, dirY, dirZ, vJet, r, g, b, baseAlpha) {
+function spawnSmokeParticle(exX, exY, exZ, dirX, dirY, dirZ, vJet, species, alpha, tempK) {
     let slot = -1;
     let oldestAge = -1;
     let oldestIdx = 0;
     for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
-        if (smokeSys.active[i] === 0) {
-            slot = i;
-            break;
-        }
-        if (smokeSys.age[i] > oldestAge) {
-            oldestAge = smokeSys.age[i];
-            oldestIdx = i;
-        }
+        if (smokeSys.active[i] === 0) { slot = i; break; }
+        if (smokeSys.age[i] > oldestAge) { oldestAge = smokeSys.age[i]; oldestIdx = i; }
     }
     if (slot < 0) slot = oldestIdx;
 
-    const spread = 0.08 + 0.04 * vJet;
-    const jx = (fastRand() - 0.5) * spread;
-    const jy = (fastRand() - 0.5) * spread;
-    const jz = (fastRand() - 0.5) * spread;
-    const speed = vJet * (0.82 + 0.36 * fastRand());
-
+    // Turbulent jet spread: lateral velocity dispersion ~8% of jet speed.
+    const spread = 0.08 * vJet + 0.01;
+    const speed = vJet * (0.85 + 0.30 * fastRand());
     smokeSys.active[slot] = 1;
     smokeSys.age[slot] = 0;
-    smokeSys.life[slot] = 1.6 + 1.1 * fastRand();
+    smokeSys.life[slot] = 1.8 + 1.4 * fastRand();
     smokeSys.px[slot] = exX + (fastRand() - 0.5) * 0.012;
     smokeSys.py[slot] = exY + (fastRand() - 0.5) * 0.012;
     smokeSys.pz[slot] = exZ + (fastRand() - 0.5) * 0.012;
-    smokeSys.vx[slot] = dirX * speed + jx;
-    smokeSys.vy[slot] = dirY * speed + jy;
-    smokeSys.vz[slot] = dirZ * speed + jz;
-    smokeSys.size0[slot] = 0.032 + 0.016 * fastRand();
-    smokeSys.rotSpeed[slot] = (fastRand() - 0.5) * 1.4;
-    smokeSys.cr[slot] = r;
-    smokeSys.cg[slot] = g;
-    smokeSys.cb[slot] = b;
-    smokeSys.alpha0[slot] = baseAlpha * (0.82 + 0.36 * fastRand());
+    smokeSys.vx[slot] = dirX * speed + (fastRand() - 0.5) * spread;
+    smokeSys.vy[slot] = dirY * speed + (fastRand() - 0.5) * spread;
+    smokeSys.vz[slot] = dirZ * speed + (fastRand() - 0.5) * spread;
+    smokeSys.size0[slot] = 0.030 + 0.014 * fastRand();
+    smokeSys.size[slot] = smokeSys.size0[slot];
+    smokeSys.rotSpeed[slot] = (fastRand() - 0.5) * 1.2;
+    smokeSys.species[slot] = species;
+    smokeSys.tempK[slot] = tempK;
+    smokeSys.seed[slot] = fastRand() * 6.2831853;
+    // Species albedo: soot near-black, oil mist blue-grey, steam/HC white.
+    if (species === 0) { smokeSys.cr[slot] = 0.07; smokeSys.cg[slot] = 0.07; smokeSys.cb[slot] = 0.08; }
+    else if (species === 1) { smokeSys.cr[slot] = 0.38; smokeSys.cg[slot] = 0.52; smokeSys.cb[slot] = 0.72; }
+    else { smokeSys.cr[slot] = 0.93; smokeSys.cg[slot] = 0.95; smokeSys.cb[slot] = 0.98; }
+    smokeSys.alpha0[slot] = alpha * (0.85 + 0.30 * fastRand());
 
     const sp = smokeSys.sprites[slot];
     const mat = smokeSys.mats[slot];
-    mat.color.setRGB(r, g, b);
+    mat.color.setRGB(smokeSys.cr[slot], smokeSys.cg[slot], smokeSys.cb[slot]);
     mat.opacity = 0;
     mat.rotation = fastRand() * Math.PI * 2;
     sp.position.set(smokeSys.px[slot], smokeSys.py[slot], smokeSys.pz[slot]);
@@ -655,50 +675,61 @@ function spawnSmokeParticle(exX, exY, exZ, dirX, dirY, dirZ, vJet, r, g, b, base
     sp.visible = true;
 }
 
-function updateSmokeSystem(dt, rpm, exhMdot, exhTempK, opacityPct, blackFrac, blueFrac, whiteFrac) {
+/* Exhaust plume driven only by plant physics (M10 Task 4): ejection
+ * velocity mdot/(rho_exh*A_tail) pulsed by the 1D collector wave,
+ * species sampled from extinction fractions, per-particle temperature
+ * buoyancy g*(T_p-T_amb)/T_amb, size-dependent drag, entrainment
+ * growth with alpha dilution ~(size0/size)^2, deterministic curl.
+ * VIS_SCALE maps real m/s to scene units (engine ~0.6 units); it is a
+ * declared display scaling, not a physics input. Zero per-frame alloc:
+ * preallocated typed arrays, no objects/closures created here. */
+const PLUME_VIS_SCALE = 0.055;
+const PLUME_A_TAIL_M2 = Math.PI * 0.03 * 0.03; /* 60 mm tailpipe */
+function updateSmokeSystem(dt, exhMdot, exhTempK, tAmbK, opacityPct,
+                           blackFrac, blueFrac, whiteFrac, wavePa,
+                           mdotSoot, mdotOil, mdotWhite) {
     if (!smokeSys.initialized || !view3d.tailpipeAnchor) return;
     const stepDt = Math.min(0.05, Math.max(0.0005, dt));
+    const tAmb = (tAmbK > 200) ? tAmbK : 298.15;
+    const tExh = (exhTempK > 250) ? exhTempK : tAmb;
 
     view3d.tailpipeAnchor.getWorldPosition(tmpVecPos);
     view3d.tailpipeAnchor.getWorldQuaternion(tmpQuat);
     tmpVecDir.set(0, 0.14, -1.0).normalize().applyQuaternion(tmpQuat);
 
-    // Emit based on RPM + exhaust mass flow + smoke opacity
-    if (rpm > 35.0) {
-        const flow = Math.max(0.0, exhMdot);
-        const vJet = Math.min(3.8, Math.max(0.32, 0.28 + 0.00045 * rpm + 12.0 * flow));
-        const opNorm = Math.min(1.0, Math.max(0.0, opacityPct / 100.0));
-        const emitRate = 22.0 + 78.0 * Math.pow(opNorm, 0.7) + 0.008 * rpm;
-
+    const mdot = Math.max(0, exhMdot);
+    if (mdot > 1e-5) {
+        const rhoExh = 101325.0 / (288.0 * tExh);
+        let vJet = (mdot / (rhoExh * PLUME_A_TAIL_M2)) * PLUME_VIS_SCALE;
+        // Collector pressure wave pulses the jet (exhaust blowdown).
+        const pulse = 1.0 + Math.max(-0.5, Math.min(1.5, wavePa / 20000.0)) * 0.6;
+        vJet *= pulse;
+        if (vJet > 2.2) vJet = 2.2;
+        const opNorm = Math.min(1, Math.max(0, opacityPct / 100.0));
+        // Spawn rate from carrier flow; clean exhaust still emits faint
+        // condensate carrier particles, aerosol load raises the rate.
+        const aerosol = Math.max(0, mdotSoot) + Math.max(0, mdotOil) + Math.max(0, mdotWhite);
+        let emitRate = mdot / 0.0012 * (0.30 + 0.70 * opNorm) + aerosol * 4000.0;
+        if (emitRate > 110) emitRate = 110;
         const sumFrac = blackFrac + blueFrac + whiteFrac;
-        let r = 0.68, g = 0.72, b = 0.78;
-        if (sumFrac > 0.02 && opacityPct > 1.2) {
-            const inv = 1.0 / sumFrac;
-            const bF = blackFrac * inv;
-            const uF = blueFrac * inv;
-            const wF = whiteFrac * inv;
-            r = 0.09 * bF + 0.42 * uF + 0.94 * wF;
-            g = 0.09 * bF + 0.55 * uF + 0.96 * wF;
-            b = 0.10 * bF + 0.73 * uF + 0.99 * wF;
-        }
-        const baseAlpha = 0.045 + 0.66 * Math.pow(opNorm, 0.68);
-
+        const pBlack = (sumFrac > 0.02) ? blackFrac / sumFrac : 0;
+        const pBlue = (sumFrac > 0.02) ? blueFrac / sumFrac : 0;
+        // Per-particle alpha from Beer-Lambert opacity, species-weighted.
+        const baseAlpha = 0.03 + 0.75 * Math.pow(opNorm, 0.7);
         smokeSys.spawnAccum += emitRate * stepDt;
         let spawned = 0;
-        while (smokeSys.spawnAccum >= 1.0 && spawned < 6) {
+        while (smokeSys.spawnAccum >= 1.0 && spawned < 8) {
             smokeSys.spawnAccum -= 1.0;
-            spawnSmokeParticle(
-                tmpVecPos.x, tmpVecPos.y, tmpVecPos.z,
+            const u = fastRand();
+            const species = (u < pBlack) ? 0 : ((u < pBlack + pBlue) ? 1 : 2);
+            const spAlpha = baseAlpha * (species === 0 ? 1.0 : (species === 1 ? 0.75 : 0.55));
+            spawnSmokeParticle(tmpVecPos.x, tmpVecPos.y, tmpVecPos.z,
                 tmpVecDir.x, tmpVecDir.y, tmpVecDir.z,
-                vJet, r, g, b, baseAlpha
-            );
+                vJet, species, spAlpha, tExh);
             spawned++;
         }
-        if (smokeSys.spawnAccum > 6.0) smokeSys.spawnAccum = 6.0;
+        if (smokeSys.spawnAccum > 8.0) smokeSys.spawnAccum = 8.0;
     }
-
-    const drag = Math.exp(-1.55 * stepDt);
-    const buoy = (0.16 + 0.24 * Math.max(0, whiteFrac) + 0.00032 * Math.max(0, exhTempK - 300.0)) * stepDt;
 
     for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
         if (smokeSys.active[i] === 0) continue;
@@ -711,28 +742,44 @@ function updateSmokeSystem(dt, rpm, exhMdot, exhTempK, opacityPct, blackFrac, bl
         }
         smokeSys.age[i] = newAge;
         const t = newAge / life;
+        const size = smokeSys.size[i];
+        const vx = smokeSys.vx[i], vy = smokeSys.vy[i], vz = smokeSys.vz[i];
+        const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
 
-        const swirlX = Math.sin(newAge * 3.1 + i * 0.7) * 0.14 * stepDt;
-        const swirlZ = Math.cos(newAge * 2.6 + i * 1.1) * 0.12 * stepDt;
+        // Particle temperature relaxes to ambient (entrainment mixing).
+        const tauMix = 0.30 + 2.2 * size;
+        smokeSys.tempK[i] += (tAmb - smokeSys.tempK[i]) * (1 - Math.exp(-stepDt / tauMix));
+        // Buoyancy from density deficit of the hot parcel.
+        const buoy = 9.81 * (smokeSys.tempK[i] - tAmb) / tAmb * PLUME_VIS_SCALE * 6.0;
+        // Drag: smaller parcels decelerate faster (area/mass ~ 1/size).
+        const dragK = 0.55 / (size * 8.0 + 0.35);
+        const drag = Math.exp(-dragK * stepDt);
+        // Deterministic curl: divergence-free-ish swirl growing with age.
+        const ph = smokeSys.seed[i];
+        const curlA = 0.30 * t * stepDt;
+        const curlX = Math.sin(3.1 * smokeSys.py[i] * 8.0 + newAge * 2.3 + ph) * curlA;
+        const curlY = Math.sin(2.7 * smokeSys.pz[i] * 8.0 + newAge * 1.9 + ph * 1.7) * curlA * 0.6;
+        const curlZ = Math.cos(3.4 * smokeSys.px[i] * 8.0 + newAge * 2.6 + ph) * curlA;
 
-        smokeSys.vx[i] = smokeSys.vx[i] * drag + swirlX;
-        smokeSys.vy[i] = smokeSys.vy[i] * drag + buoy;
-        smokeSys.vz[i] = smokeSys.vz[i] * drag + swirlZ;
-
+        smokeSys.vx[i] = vx * drag + curlX;
+        smokeSys.vy[i] = vy * drag + buoy * stepDt + curlY;
+        smokeSys.vz[i] = vz * drag + curlZ;
         smokeSys.px[i] += smokeSys.vx[i] * stepDt;
         smokeSys.py[i] += smokeSys.vy[i] * stepDt;
         smokeSys.pz[i] += smokeSys.vz[i] * stepDt;
 
-        const scale = smokeSys.size0[i] * (1.0 + 5.8 * Math.pow(t, 0.75));
-        const fadeIn = Math.min(1.0, t / 0.10);
-        const fadeOut = Math.pow(1.0 - t, 1.35);
-
+        // Entrainment growth: dR/dt ~ 0.10*|v_rel| + turbulent diffusion.
+        const newSize = size + (0.10 * speed + 0.018) * stepDt;
+        smokeSys.size[i] = newSize;
+        const fadeIn = Math.min(1, t / 0.08);
+        const fadeOut = Math.pow(1 - t, 1.2);
+        const dilution = Math.pow(smokeSys.size0[i] / newSize, 1.6);
         const sp = smokeSys.sprites[i];
         const mat = smokeSys.mats[i];
         sp.position.set(smokeSys.px[i], smokeSys.py[i], smokeSys.pz[i]);
-        sp.scale.set(scale, scale, 1);
+        sp.scale.set(newSize, newSize, 1);
         mat.rotation += smokeSys.rotSpeed[i] * stepDt;
-        mat.opacity = smokeSys.alpha0[i] * fadeIn * fadeOut;
+        mat.opacity = smokeSys.alpha0[i] * fadeIn * fadeOut * Math.max(0.12, dilution);
     }
 }
 
@@ -2021,11 +2068,16 @@ function update3DSceneFromPose(dt = 0.016, alpha = 1.0, skipIngest = false) {
 
     // Thermal Blackbody Glow & Telemetry for Exhaust + Smoke (from interpolated snapshot)
     const exhTempK = m.exhTempK;
-    const exhMdot = p5c ? wasm._wasm_cl_get_exh_mdot_kgs() : (0.004 + rpm * 0.000018);
+    const exhMdot = p5c ? wasm._wasm_cl_get_exh_mdot_kgs() : 0.0;
     const opacityPct = p5c ? wasm._wasm_get_opacity_pct() : 0.0;
     const blackFrac = p5c ? wasm._wasm_cl_get_extra_telem(2) : 0.0;
     const blueFrac = p5c ? wasm._wasm_cl_get_extra_telem(3) : 0.0;
     const whiteFrac = p5c ? wasm._wasm_cl_get_extra_telem(4) : 0.0;
+    const wavePa = p5c ? wasm._wasm_cl_get_extra_telem(10) : 0.0;
+    const tAmbK = p5c ? wasm._wasm_cl_get_extra_telem(11) : 298.15;
+    const mdotSoot = p5c ? wasm._wasm_cl_get_extra_telem(12) : 0.0;
+    const mdotOil = p5c ? wasm._wasm_cl_get_extra_telem(13) : 0.0;
+    const mdotWhite = p5c ? wasm._wasm_cl_get_extra_telem(14) : 0.0;
 
     view3d.lastExhTempK = exhTempK;
     view3d.lastOpacityPct = opacityPct;
@@ -2056,7 +2108,7 @@ function update3DSceneFromPose(dt = 0.016, alpha = 1.0, skipIngest = false) {
     }
 
     if (!state.paused) {
-        updateSmokeSystem(dt, rpm, exhMdot, exhTempK, opacityPct, blackFrac, blueFrac, whiteFrac);
+        updateSmokeSystem(dt, exhMdot, exhTempK, tAmbK, opacityPct, blackFrac, blueFrac, whiteFrac, wavePa, mdotSoot, mdotOil, mdotWhite);
     }
 
     updateGlbRigFromPose(dt);
@@ -2458,10 +2510,10 @@ function syncPhase5CControlButtonsUI() {
         ui.btnSwapTps.classList.toggle('danger', state.tpsSwapped === 1);
         ui.btnSwapTps.textContent = state.tpsSwapped ? 'TPS1↔TPS2: SWAPPED' : 'Swap TPS1↔TPS2';
     }
-    document.querySelectorAll('button[data-smoke-demo]').forEach((btn) => {
-        const id = Number(btn.dataset.smokeDemo);
+    document.querySelectorAll('button[data-smoke-fault]').forEach((btn) => {
+        const id = Number(btn.dataset.smokeFault);
         btn.classList.remove('active', 'warn-btn', 'danger');
-        if (id === state.smokeDemoMode) {
+        if (id === state.smokeFaultPreset) {
             btn.classList.add(id === 0 ? 'active' : (id === 3 ? 'danger' : 'warn-btn'));
         }
     });
@@ -2636,7 +2688,7 @@ async function applyEngineSpecFromJsonText(rawText, sourceLabel = 'JSON spec') {
     state.runnerHistIn = [];
     state.runnerHistEx = [];
     state.acClutchCmd = 0;
-    state.smokeDemoMode = 0;
+    state.smokeFaultPreset = 0;
     state.gndCorroded = 0;
     state.tpsSwapped = 0;
     state.activeEngFaults.clear();
@@ -2709,7 +2761,7 @@ function initEngine(layoutId, fuelMode, triggerAutoCrank = true) {
     state.runnerHistIn = [];
     state.runnerHistEx = [];
     state.acClutchCmd = 0;
-    state.smokeDemoMode = 0;
+    state.smokeFaultPreset = 0;
     state.gndCorroded = 0;
     state.tpsSwapped = 0;
     state.activeEngFaults.clear();
@@ -2982,6 +3034,16 @@ function updateTelemetryUI(executedSteps) {
 
     ui.gTps.textContent = `${tpsPct.toFixed(1)}%`;
     ui.barTps.style.width = `${Math.min(100, Math.max(0, tpsPct))}%`;
+    if (wasm._wasm_cl_get_dbw) {
+        const appPct = wasm._wasm_cl_get_dbw(0) * 100.0;
+        const tgtPct = wasm._wasm_cl_get_dbw(1) * 100.0;
+        const duty = wasm._wasm_cl_get_dbw(2);
+        const chain = `APP ${appPct.toFixed(0)}% → ETC tgt ${tgtPct.toFixed(0)}% → TPS ${tpsPct.toFixed(0)}%`;
+        if (ui.gEtc) ui.gEtc.textContent = `${chain} · duty ${duty >= 0 ? '+' : ''}${duty.toFixed(2)}`;
+        if (ui.dbwDiag) {
+            ui.dbwDiag.textContent = `${chain} · APP ${wasm._wasm_cl_get_dbw(4).toFixed(2)}/${wasm._wasm_cl_get_dbw(5).toFixed(2)} V · TPS ${wasm._wasm_cl_get_dbw(6).toFixed(2)}/${wasm._wasm_cl_get_dbw(7).toFixed(2)} V`;
+        }
+    }
 
     const fPinCyl1 = Math.hypot(pose[6], pose[7]) / 1000.0;
     ui.gFpin.textContent = `${fPinCyl1.toFixed(2)} kN`;
@@ -3204,12 +3266,12 @@ function bindUIEvents() {
         });
     }
 
-    document.querySelectorAll('button[data-smoke-demo]').forEach((btn) => {
+    document.querySelectorAll('button[data-smoke-fault]').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (!state.wasm || !isPhase5C()) return;
-            const demoId = Number(btn.dataset.smokeDemo);
-            state.smokeDemoMode = demoId;
-            state.wasm._wasm_cl_set_smoke_demo(demoId);
+            const presetId = Number(btn.dataset.smokeFault);
+            state.smokeFaultPreset = presetId;
+            state.wasm._wasm_cl_set_smoke_demo(presetId);
             syncPhase5CControlButtonsUI();
         });
     });
@@ -3301,7 +3363,7 @@ function bindUIEvents() {
                 state.tpsSwapped = 0;
             }
             state.gndCorroded = 0;
-            state.smokeDemoMode = 0;
+            state.smokeFaultPreset = 0;
             state.wasm._wasm_cl_set_smoke_demo(0);
             state.activeEngFaults.clear();
             if (ui.activeFaultLog) ui.activeFaultLog.textContent = 'All faults cleared.';

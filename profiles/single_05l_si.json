@@ -110,16 +110,16 @@
     "intakeRunner": {
       "lengthM": 0.28,
       "diamM": 0.042,
-      "nCells": 6,
+      "nCells": 8,
       "roughnessM": 0.0,
       "wallTempK": 320.0,
       "enableFriction": true,
-      "enableWallHt": false
+      "enableWallHt": true
     },
     "exhaustRunner": {
       "lengthM": 0.42,
       "diamM": 0.038,
-      "nCells": 6,
+      "nCells": 8,
       "roughnessM": 0.0,
       "wallTempK": 590.0,
       "enableFriction": true,

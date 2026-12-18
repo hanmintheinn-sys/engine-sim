@@ -578,6 +578,72 @@ static void fill_ghosts(const Pipe1D *p, double *U, double t_cur)
     fill_ghosts_prim(p, U, r_crit, inv_gm1, &w_lo, &w_hi, t_cur, NULL);
 }
 
+
+/* Conservative FVM remap (M10): overlap-weighted average of conserved
+ * variables. U_new_j = (1/dx_new) * sum_i overlap_ij * U_old_i, hence
+ * sum_j U_new_j*dx_new == sum_i U_old_i*dx_old for rho, rhou, rhoE. */
+int core_pipe1d_remap_cells(Pipe1D *p, int n_new)
+{
+    int i, j, c;
+    int n_old;
+    double dx_old, dx_new;
+    if (!p || n_new < PIPE_MIN_RUNNER_CELLS || n_new > PIPE_MAX_CELLS ||
+        p->n_cells < PIPE_MIN_RUNNER_CELLS || p->n_cells > PIPE_MAX_CELLS ||
+        !(p->L > 0.0) || !(p->dx > 0.0)) {
+        return -1;
+    }
+    n_old = p->n_cells;
+    if (n_new == n_old) {
+        return 0;
+    }
+    for (i = 0; i < n_old; ++i) {
+        int g = CELL(i);
+        if (!core_isfinite3(RHO(p->U, g), RHOU(p->U, g), RHOE(p->U, g)) ||
+            !(RHO(p->U, g) > 0.0)) {
+            return -1;
+        }
+    }
+    dx_old = p->L / (double)n_old;
+    dx_new = p->L / (double)n_new;
+    /* Scratch in U1 (RK stage buffer, dead between steps): zero heap allocation. */
+    for (j = 0; j < n_new; ++j) {
+        double x0 = (double)j * dx_new;
+        double x1 = x0 + dx_new;
+        double acc[STRIDE_U];
+        int i0 = (int)(x0 / dx_old);
+        int i1 = (int)(x1 / dx_old);
+        if (i0 < 0) i0 = 0;
+        if (i1 > n_old - 1) i1 = n_old - 1;
+        acc[0] = acc[1] = acc[2] = 0.0;
+        for (i = i0; i <= i1; ++i) {
+            double ox0 = (double)i * dx_old;
+            double lo = (x0 > ox0) ? x0 : ox0;
+            double hi = (x1 < ox0 + dx_old) ? x1 : ox0 + dx_old;
+            double w = (hi - lo) / dx_new;
+            int g = CELL(i);
+            if (!(w > 0.0)) continue;
+            for (c = 0; c < STRIDE_U; ++c) {
+                acc[c] += w * p->U[STRIDE_U * g + c];
+            }
+        }
+        for (c = 0; c < STRIDE_U; ++c) {
+            p->U1[STRIDE_U * CELL(j) + c] = acc[c];
+        }
+    }
+    p->n_cells = n_new;
+    p->dx = dx_new;
+    for (j = 0; j < n_new; ++j) {
+        for (c = 0; c < STRIDE_U; ++c) {
+            p->U[STRIDE_U * CELL(j) + c] = p->U1[STRIDE_U * CELL(j) + c];
+        }
+    }
+    fill_ghosts(p, p->U, 0.0);
+    memcpy(p->U0, p->U, sizeof(p->U));
+    memcpy(p->U1, p->U, sizeof(p->U));
+    core_pipe1d_compute_totals(p);
+    return 0;
+}
+
 /* ============================================================================
  * HLLC Approximate Riemann Solver (§4.4)
  * ============================================================================ */

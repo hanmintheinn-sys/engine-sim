@@ -86,6 +86,8 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
     const hdrU32   = new Uint32Array(20);
     const i32Blk   = new Int32Array(48);
     const f64Blk   = new Float64Array(64);
+    const dbwBlk   = new Float64Array(8); /* 5k M10 DBW diag */
+    const plumeBlk = new Float64Array(6); /* 5l M10 plume diag */
     const cylBank  = new Float64Array(16);
     const cylPin   = new Float64Array(16);
     const cylZ     = new Float64Array(16);
@@ -493,6 +495,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_get_inj_pulse_s: () => f64Blk[4],
       _wasm_get_ign_dwell_s: () => f64Blk[61],
       _wasm_get_etc_duty: () => f64Blk[62],
+      _wasm_cl_get_dbw: (idx) => (idx >= 0 && idx < 8) ? dbwBlk[idx] : 0.0,
       _wasm_get_wg_duty: () => f64Blk[63],
       _wasm_get_p_inj_pa: () => f64Blk[5],
       _wasm_get_sim_time: () => f64Blk[6],
@@ -549,7 +552,7 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
       _wasm_cl_get_exh_mdot_kgs: () => f64Blk[14],
       _wasm_cl_get_crank_torque_nm: () => f64Blk[15],
       _wasm_cl_get_opacity_pct: () => f64Blk[7],
-      _wasm_cl_get_extra_telem: (idx) => (idx >= 0 && idx < 10) ? f64Blk[24 + idx] : 0.0,
+      _wasm_cl_get_extra_telem: (idx) => (idx >= 0 && idx < 10) ? f64Blk[24 + idx] : ((idx >= 10 && idx < 16) ? plumeBlk[idx - 10] : 0.0),
       _wasm_cl_get_cyl_p_bar: (k) => cylPBar[k & 15],
       _wasm_cl_get_cyl_t_k: (k) => cylTK[k & 15],
       _wasm_cl_get_cyl_spark: (k) => cylSpark[k & 15],
@@ -934,6 +937,16 @@ export function createNativeWsModule(wsUrl, timeoutMs = 800) {
             eventCount += rxEvCnt;
             off += rxBytes;
           }
+        }
+        // 5k. M10 DBW diag trailing section (8 x f64)
+        if (off + 64 <= ab.byteLength) {
+          for (let i = 0; i < 8; i++) dbwBlk[i] = dv.getFloat64(off + i * 8, true);
+          off += 64;
+        }
+        // 5l. M10 plume diag trailing section (6 x f64)
+        if (off + 48 <= ab.byteLength) {
+          for (let i = 0; i < 6; i++) plumeBlk[i] = dv.getFloat64(off + i * 8, true);
+          off += 48;
         }
       } else {
         tickPrevU64 = BigInt(u32[9] >>> 0);

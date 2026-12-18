@@ -139,12 +139,20 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
 
     ex_sync_turbo_cfg(st, T_amb);
 
-    /* 1. Catalytic Converter Backpressure */
+    /* 1. Downstream backpressure: turbine outlet sees ambient plus the
+     * series pressure drops of catalyst/muffler and DPF (M10 Task 4).
+     * p_post_turb = p_amb + dp_cat + dp_dpf. A clogged DPF therefore
+     * raises p_post_turb, cuts turbine expansion ratio and shaft power,
+     * and backs the exhaust manifold up (residual/VE/EGT choke through
+     * the cylinder p_exh socket) instead of inflating p_amb itself,
+     * which would corrupt the compressor pressure ratio. No dp cap:
+     * flow through the turbine/WG orifices self-limits as p_exh_man
+     * equilibrates against p_post_turb. */
     double clog = ex_clamp(c->cat_clog_frac, 0.0, 0.98);
     double k_cat = c->cat_k_clean / ((1.0 - clog) * (1.0 - clog));
     double dp_cat = k_cat * m_in * m_in;
-    if (dp_cat > 2.5e5) dp_cat = 2.5e5;
-    double p_post_turb = p_amb + dp_cat;
+    double dp_dpf = (in->dp_dpf_pa > 0.0) ? in->dp_dpf_pa : 0.0;
+    double p_post_turb = p_amb + dp_cat + dp_dpf;
 
     /* 2. EGR Opening */
     double egr_open = c->fault_egr_stuck_open ? 1.0 : ex_clamp(in->egr_cmd, 0.0, 1.0);
@@ -244,7 +252,11 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
         m_egr  = ex_orifice_mdot(0.68, c->A_egr_max_m2 * egr_open, st->p_exh_man_pa, T_exh, in->p_intake_man_pa);
 
         double dP = (EX_R_EXH * T_exh / V_exh) * (m_in - m_turb - m_wg - m_egr) * dt_sub;
-        st->p_exh_man_pa = ex_clamp(st->p_exh_man_pa + dP, p_post_turb, 6.0e5);
+        /* Manifold proof bound only [ASSUMED: 12 bar abs]; equilibrium is
+         * set by orifice flow balance, and the floor follows p_post_turb
+         * so a clogged DPF can back the manifold up past the old 6 bar. */
+        double p_man_max = (p_post_turb + 2.0e5 > 1.2e6) ? (p_post_turb + 2.0e5) : 1.2e6;
+        st->p_exh_man_pa = ex_clamp(st->p_exh_man_pa + dP, p_post_turb, p_man_max);
     }
 
     /* 7. EGR Cooler & Sensor Electrical Outputs (O2 Narrowband/Wideband, EGT) */
@@ -266,6 +278,7 @@ void core_exh_step(ExhaustTurboState *st, const ExhaustSocketIn *in, double dt_s
     o->p_exh_man_pa     = st->p_exh_man_pa;
     o->p_post_turb_pa   = p_post_turb;
     o->dp_cat_pa        = dp_cat;
+    o->dp_dpf_pa        = dp_dpf;
     o->p_boost_pa       = st->p_boost_pa;
     o->T_comp_out_K     = T_comp_out;
     o->omega_turbo_rads = st->omega_turbo_rads;

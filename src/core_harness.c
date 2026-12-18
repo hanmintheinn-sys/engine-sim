@@ -205,7 +205,10 @@ void core_harness_step(HarnessState *st, const HarnessSocketIn *in, double dt_s)
                   v_gnd_off, -1.0, in->v_batt_V, T_K, dt_s);
         o->v_act_eng_V[i] = st->act_st[i].v_out_V;
         o->i_act_eng_A[i] = st->act_st[i].i_wire_A;
-        double d_cmd = hr_clamp(in->pwm_duty_ecu[src_idx], 0.0, 1.0);
+        /* Signed duty [-1,1]: H-bridge actuators (ETC) drive both ways;
+         * unipolar actuators never command negative, so this is inert
+         * for them. Open/short-gnd => 0, short-vbatt => +1 full drive. */
+        double d_cmd = hr_clamp(in->pwm_duty_ecu[src_idx], -1.0, 1.0);
         WireFaultType flt = c->act[i].fault;
         if (flt == WIRE_FAULT_OPEN || flt == WIRE_FAULT_SHORT_GND) {
             o->duty_act_eng[i] = 0.0;

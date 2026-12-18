@@ -119,7 +119,10 @@ M1_UNIT_NAMES := \
 	test_smoke_emissions \
 	test_timing_drive \
 	test_trigger_wheel \
-	test_m1_coverage
+	test_m1_coverage \
+	test_dbw_m10 \
+	test_m10_stage2 \
+	test_m10_realism
 
 M1_UNIT_OBJS := $(patsubst %,$(BUILD_DIR)/%.o,$(M1_UNIT_NAMES))
 M1_UNIT_BINS := $(patsubst %,$(BUILD_DIR)/%,$(M1_UNIT_NAMES))
@@ -466,3 +469,9 @@ test_m8: test_m8_c server wasm
 	node tests/test_replay_determinism.mjs /tmp/engine_ws_server
 
 test_m8_all: test_m7_all test_m8
+
+.PHONY: test_m10
+test_m10: $(BUILD_DIR)/test_m10_realism $(BUILD_DIR)/test_dbw_m10 $(BUILD_DIR)/test_m10_stage2
+	$(BUILD_DIR)/test_m10_realism
+	$(BUILD_DIR)/test_dbw_m10
+	$(BUILD_DIR)/test_m10_stage2

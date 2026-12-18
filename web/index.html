@@ -1179,6 +1179,7 @@
                 <span id="val-pedal">0 %</span>
               </div>
               <input type="range" id="sld-pedal" min="0" max="100" step="1" value="0" />
+              <div id="dbw-diag" style="font-size:11px;color:var(--muted);margin-top:4px;">APP 0% → ETC tgt 0% → TPS 0%</div>
             </div>
 
             <div class="slider-wrap">
@@ -1197,10 +1198,10 @@
               <input type="range" id="sld-boost" min="1.00" max="2.60" step="0.02" value="1.60" />
             </div>
 
-            <!-- Phase 5C Controls (A/C Clutch, SI/CI Switch, Quick Smoke Demo Faults) -->
+            <!-- Phase 5C Controls (A/C Clutch, SI/CI Switch, Smoke Fault Presets (physical faults only)) -->
             <div id="p5c-ctrl-section" class="p5c-subbox">
               <div class="subbox-title">
-                <span>Phase 5C Plant &amp; Smoke Demo Controls</span>
+                <span>Phase 5C Plant &amp; Smoke Fault Presets</span>
                 <span id="p5c-smoke-readout">Opacity 0.0%</span>
               </div>
               <div class="btn-row">
@@ -1209,11 +1210,11 @@
                 <button type="button" id="btn-p5c-ac">A/C Clutch: OFF</button>
                 <button type="button" id="btn-p5c-bal">Balancer: ON</button>
               </div>
-              <div class="btn-row" id="smoke-demo-row">
-                <button type="button" data-smoke-demo="0" class="active">Normal</button>
-                <button type="button" data-smoke-demo="1">Rich / Black Smoke</button>
-                <button type="button" data-smoke-demo="2">Oil Burn / Blue Smoke</button>
-                <button type="button" data-smoke-demo="3">Head Gasket / White Smoke</button>
+              <div class="btn-row" id="smoke-fault-row">
+                <button type="button" data-smoke-fault="0" class="active">Normal</button>
+                <button type="button" data-smoke-fault="1">Air Starved + DPF Removed (Black)</button>
+                <button type="button" data-smoke-fault="2">Ring Wear + Turbo Seal (Blue)</button>
+                <button type="button" data-smoke-fault="3">Head Gasket Leak (White)</button>
               </div>
               <div class="smoke-bar" title="Black Soot / Blue Oil / White Steam Composition">
                 <div id="smoke-bar-blk" style="background:#52525b;width:0%;"></div>

@@ -136,6 +136,12 @@ typedef struct {
     double       ff_vbatt_V;       /* Freeze-frame V_batt on first confirmed*/
     double       cmp_silent_deg;   /* Crank degrees since last CMP transition */
     double       run_time_s;       /* Post-start steady run timer [s]       */
+    /* DBW plausibility detail (all confirm as DTC_TPS_CORR, P2135 family;
+     * ECU_DTC_MAX=18 is a wire-protocol invariant, no new code added) */
+    int32_t      app_fault;        /* APP1/2 range/correlation fault now    */
+    int32_t      tps_fault;        /* TPS1/2 range/correlation fault now    */
+    int32_t      etc_stuck_fault;  /* ETC target vs TPS tracking fault      */
+    int32_t      etc_stuck_cnt;    /* 10 ms ticks of sustained tracking err */
 } EcuDiagState;
 
 typedef struct {
@@ -165,6 +171,8 @@ typedef struct {
     double   v_inj_shunt_V;                /* V, ECU injector driver sense     */
     double   p_rail_tgt_pa;                /* Pa, ECU internal rail setpoint   */
     double   mdot_exh_est_kgs;             /* kg/s, ECU speed-density flow est */
+    double   etc_target_frac;              /* -, ECU internal ETC target [0,1] */
+    double   etc_duty_cmd;                 /* -, ECU internal signed ETC duty  */
 } EcuSocketIn;
 
 /* Decoupled Socket Link — Outputs to Actuators / Telemetry / OBD */

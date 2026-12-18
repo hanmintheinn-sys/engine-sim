@@ -210,6 +210,18 @@ void core_ecuc_init(EcuCtrlState *st, EcuCtrlEngineType eng_type) {
     c->limp_etc_max      = 0.25;
     c->limp_boost_max_pa = 1.15e5;
     c->limp_rail_max_pa  = 6.0e7; /* 600 bar */
+    /* [ASSUMED gains: tuned on J=4e-4,b=0.02,k=0.30,Km=0.857 servo,
+     * 1 ms ECU step + 2 ms feedback delay; WOT step overshoot ~3%] */
+    c->etc_kp            = 2.5;
+    c->etc_ki            = 8.0;
+    c->etc_kd            = 0.04;
+    c->etc_ff_per_frac   = 0.35;  /* = k/Km of core_intake_air servo */
+    c->etc_theta_limp    = 0.0568;/* (7-2)/(90-2) deg */
+    c->ww_x               = (eng_type == ECUC_ENG_SI_GASOLINE) ? 0.35 : 0.0;
+    c->ww_tau_s           = 0.25;
+    st->m_film_obs_kg     = 0.0;
+    st->etc_target_slewed = c->etc_theta_limp;
+    st->etc_prev_tps      = c->etc_theta_limp;
     c->ckp_tdc_offset_deg = 0.0;
     {
         static const double def_4cyl[4] = {0.0, 180.0, 540.0, 360.0};
@@ -274,6 +286,52 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
         etc_cmd = 1.0; /* Unthrottled diesel intake */
     }
 
+    /* 2b. ETC closed-loop position servo: target slew + FF/PID vs TPS.
+     * etc_cmd remains the (slewed) target fraction for telemetry/tests;
+     * etc_duty is the signed H-bridge duty actually sent via HPACT_ETC.
+     * TPS implausible => drive cut (duty 0), spring returns to limp. */
+    {
+        /* Demand slew: production ETC full travel is ~100-200 ms;
+         * 6.5/s up (~154 ms) matches servo capability without the
+         * torque-step overshoot of an unshaped step. The previous
+         * 4/s (250 ms) starved tip-in air charge vs the servo. */
+        double slew = ((etc_cmd > st->etc_target_slewed) ? 6.5 : 8.0) * dt_s;
+        double d_tgt = etc_cmd - st->etc_target_slewed;
+        if (d_tgt > slew) d_tgt = slew;
+        if (d_tgt < -slew) d_tgt = -slew;
+        st->etc_target_slewed = ecuc_clamp(st->etc_target_slewed + d_tgt, 0.0, 1.0);
+        if (limp && st->etc_target_slewed > c->limp_etc_max) {
+            /* Safety derate bypasses demand slew; servo lag is the
+             * physical smoothing, target cap applies immediately. */
+            st->etc_target_slewed = c->limp_etc_max;
+        }
+        etc_cmd = st->etc_target_slewed;
+    }
+    double tps_meas = ecuc_clamp(in->tps_frac, 0.0, 1.0);
+    double etc_err  = etc_cmd - tps_meas;
+    double etc_duty = 0.0;
+    {
+        double vel_raw = (tps_meas - st->etc_prev_tps) / dt_s;
+        st->etc_prev_tps = tps_meas;
+        st->etc_vel_est += (dt_s / (dt_s + 0.010)) * (vel_raw - st->etc_vel_est);
+        if (c->eng_type != ECUC_ENG_CI_DIESEL && in->tps_valid) {
+            double u_ff = c->etc_ff_per_frac * (etc_cmd - c->etc_theta_limp);
+            double u_unsat = u_ff + c->etc_kp * etc_err + st->etc_i
+                           - c->etc_kd * st->etc_vel_est;
+            /* Battery-voltage compensation (plant scales duty by V/13.5) */
+            double v_comp = ecuc_clamp(13.5 / ecuc_clamp(v_batt, 7.0, 16.0), 0.85, 1.40);
+            etc_duty = ecuc_clamp(u_unsat * v_comp, -1.0, 1.0);
+            if ((etc_duty > -1.0 && etc_duty < 1.0) ||
+                (etc_duty >= 1.0 && etc_err < 0.0) ||
+                (etc_duty <= -1.0 && etc_err > 0.0)) {
+                st->etc_i = ecuc_clamp(st->etc_i + c->etc_ki * etc_err * dt_s,
+                                       -0.25, 0.25);
+            }
+        } else {
+            st->etc_i = 0.0;
+        }
+    }
+
     /* 3. 2D VE Map & Speed-Density Trapped Air Mass */
     int n_load = (c->n_load_bins >= 2 && c->n_load_bins <= ECUC_MAX_LOAD_BINS) ? c->n_load_bins : ECUC_LOAD_BINS;
     int n_rpm  = (c->n_rpm_bins  >= 2 && c->n_rpm_bins  <= ECUC_MAX_RPM_BINS)  ? c->n_rpm_bins  : ECUC_RPM_BINS;
@@ -335,6 +393,29 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
             m_fuel_cmd = (m_req < m_smoke) ? m_req : m_smoke;
         }
 
+        /* X-tau transient compensation (PFI): invert the Aquino film
+         * model so fuel reaching the cylinder tracks m_fuel_cmd during
+         * tip-in/tip-out; observer integrates the commanded injector
+         * flow with the same exact discretization as the plant film.
+         * Steady state is identity (mdot_inj == mdot_des). */
+        if (c->eng_type == ECUC_ENG_SI_GASOLINE && c->ww_x > 0.0 &&
+            c->ww_x < 0.9 && c->ww_tau_s > 0.0) {
+            double f_cyc = (rpm > 120.0) ? (rpm / 120.0) : 1.0;
+            double mdot_des = m_fuel_cmd * f_cyc;
+            double mdot_cmd = (mdot_des - st->m_film_obs_kg / c->ww_tau_s)
+                            / (1.0 - c->ww_x);
+            if (mdot_cmd < 0.0) mdot_cmd = 0.0;
+            if (mdot_cmd > 3.0 * mdot_des + 1.0e-4) {
+                mdot_cmd = 3.0 * mdot_des + 1.0e-4; /* injector authority cap */
+            }
+            m_fuel_cmd = mdot_cmd / f_cyc;
+            {
+                double e = exp(-dt_s / c->ww_tau_s);
+                st->m_film_obs_kg = st->m_film_obs_kg * e
+                    + c->ww_x * mdot_cmd * c->ww_tau_s * (1.0 - e);
+            }
+        }
+
         double p_rail_eff = (in->p_rail_pa > 0.5e5) ? in->p_rail_pa : c->p_rail_ref_pa;
         double flow_scale = sqrt(p_rail_eff / (c->p_rail_ref_pa > 1.0e4 ? c->p_rail_ref_pa : 3.5e5));
         double mdot_inj   = c->inj_flow_ref_kgs * flow_scale;
@@ -381,6 +462,23 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
         scv_duty  = ecuc_clamp(c->kp_scv_per_pa * err_rail + st->scv_i, 0.0, 1.0);
     }
 
+    /* 9. EGR schedule (M10 Task 5; was hard 0 in the orchestrator):
+     * warm part-load only — closed at idle (stability), WOT (power/
+     * smoke), cold (condensation/fouling) and in limp. Diesel runs
+     * higher rates for NOx; SI moderate. Valve opening only: actual
+     * EGR mass flow is the exhaust-orifice/cooler physics downstream,
+     * and it displaces fresh air in the intake demand balance, so
+     * excess EGR shows up as lower lambda / more soot. */
+    double egr_cmd = 0.0;
+    if (in->sync_ok && !limp && !st->rev_cut_latched && T_clt > 333.15) {
+        double load_win = ecuc_clamp(pedal / 0.08, 0.0, 1.0)
+                        * ecuc_clamp((0.75 - pedal) / 0.20, 0.0, 1.0);
+        double rpm_win  = ecuc_clamp((rpm - 1100.0) / 500.0, 0.0, 1.0)
+                        * ecuc_clamp((3800.0 - rpm) / 800.0, 0.0, 1.0);
+        double egr_max  = (c->eng_type == ECUC_ENG_CI_DIESEL) ? 0.65 : 0.35;
+        egr_cmd = egr_max * load_win * rpm_win;
+    }
+
     /* Populate Decoupled Socket Out */
     o->ve_est             = ve;
     o->m_air_cyl_kg       = m_air_cyl;
@@ -394,9 +492,14 @@ void core_ecuc_step(EcuCtrlState *st, const EcuCtrlSocketIn *in, double dt_s) {
     o->ltft               = st->ltft;
     o->idle_rpm_target    = idle_tgt;
     o->etc_cmd            = etc_cmd;
+    o->etc_duty           = etc_duty;
+    o->etc_err            = etc_err;
+    o->pedal_est_frac     = pedal;
+    o->tps_meas_frac      = tps_meas;
     o->iacv_cmd           = idle_out;
     o->p_boost_tgt_pa     = p_boost_tgt;
     o->wg_cmd             = wg_cmd;
+    o->egr_cmd            = egr_cmd;
     o->p_rail_tgt_pa      = p_rail_tgt;
     o->scv_duty           = scv_duty;
     o->prv_setpoint_pa    = p_rail_tgt * 1.05;

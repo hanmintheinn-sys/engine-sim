@@ -19,9 +19,10 @@ typedef struct {
     int32_t         fault_dpf_removed;    /* 1 = DPF gutted / bypassed         */
     int32_t         fault_dpf_clogged;    /* 1 = forced severe DPF blockage    */
 
-    /* Soot & optical extinction parameters (SI) */
-    double  lambda_soot_onset;            /* -, lambda below which soot forms  */
-    double  k_soot_yield;                 /* -, soot mass fraction gain        */
+    /* Soot formation/oxidation (carbon-balance, M10 Task 4) */
+    double  phi_soot_onset;               /* -, equivalence ratio soot onset   */
+    double  k_soot_form;                  /* -, formation gain (see .c tags)   */
+    double  w_carbon_fuel;                /* -, fuel carbon mass fraction      */
     double  sigma_black_m2_kg;            /* m^2/kg, black soot extinction     */
     double  sigma_blue_m2_kg;             /* m^2/kg, oil mist extinction       */
     double  sigma_white_m2_kg;            /* m^2/kg, steam/fuel mist extinction*/
@@ -44,8 +45,14 @@ typedef struct {
     double  mdot_exh_kgs;                 /* kg/s, total exhaust mass flow     */
     double  mdot_fuel_kgs;                /* kg/s, injected fuel mass flow     */
     double  lambda_actual;                /* -, exhaust equivalence ratio      */
-    double  Q_oil_burn_m3s;               /* m^3/s, oil burned past rings/seals*/
+    double  Q_oil_burn_m3s;               /* m^3/s, oil past rings (ring pack) */
+    double  Q_oil_pcv_m3s;                /* m^3/s, oil mist via PCV to intake */
+    double  Q_oil_turbo_m3s;              /* m^3/s, oil past turbo shaft seal  */
     double  gasket_leak_area_m2;          /* m^2, head gasket leak area        */
+    double  T_amb_K;                      /* K, ambient (condensation sink)    */
+    double  p_exh_man_pa;                 /* Pa (abs), exhaust manifold press  */
+    double  mdot_hc_unburned_kgs;         /* kg/s, unburned fuel HC in exhaust */
+    double  v_inj_bus_V;                  /* V, injector supply (atomization)  */
 } SmokeSocketIn;
 
 /* Decoupled Socket Link — Outputs to Exhaust Backpressure & UI Telemetry */
@@ -54,6 +61,8 @@ typedef struct {
     double  mdot_soot_tailpipe_kgs;       /* kg/s, post-DPF tailpipe soot      */
     double  mdot_oil_smoke_kgs;           /* kg/s, blue oil-mist smoke         */
     double  mdot_white_smoke_kgs;         /* kg/s, white steam/cold-fuel mist  */
+    double  mdot_coolant_leak_kgs;        /* kg/s, coolant through gasket leak */
+    double  mdot_condensate_kgs;          /* kg/s, combustion-water condensate */
     double  opacity_pct;                  /* %, Beer-Lambert opacity [0..100]  */
     double  black_frac;                   /* -, [0, 1] black smoke dominance   */
     double  blue_frac;                    /* -, [0, 1] blue smoke dominance    */
@@ -68,6 +77,7 @@ typedef struct {
 typedef struct {
     SmokeEmissionsCfg cfg;
     double            dpf_soot_kg;
+    double            dpf_ash_load_frac;  /* -, non-regenerable ash/blockage   */
     SmokeSocketOut    out;
 } SmokeEmissionsState;
 

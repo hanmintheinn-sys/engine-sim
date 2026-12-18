@@ -93,6 +93,8 @@ typedef struct {
     double  knock_integral;     /* -, Livengood-Wu integral (>= 1.0 = knock)  */
     double  knock_intensity;    /* -, severity metric on knock onset          */
     double  F_knock_impact_N;   /* N, structural impulse to Block knock mode  */
+    double  mdot_hc_exh_kgs;    /* kg/s, unburned fuel HC leaving exhaust     */
+    double  eta_comb_actual;    /* -, lambda/wall-corrected comb. efficiency  */
     int32_t knock_flag;         /* 1 if knock occurred in current cycle       */
     int32_t auto_ignited;       /* 1 if CI diesel auto-ignition triggered     */
     double  ci_ign_delay_deg;   /* deg, measured CI ignition delay            */
