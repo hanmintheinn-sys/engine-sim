@@ -3646,11 +3646,16 @@ async function boot() {
     bindUIEvents();
     const params = new URLSearchParams(window.location.search);
     const pref = params.get('backend') || 'auto';
+    const wsOverride = params.get('ws');
+    const explicitWs = pref === 'native' || pref === 'ws' || !!wsOverride;
+    const isHttps = window.location.protocol === 'https:';
+    const isStaticHost = isHttps && !explicitWs;
     let loadedNative = false;
-    if (pref !== 'wasm' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+    if (pref !== 'wasm' && !isStaticHost && (window.location.protocol === 'http:' || isHttps)) {
         try {
-            const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            state.wasm = await createNativeWsModule(`${wsProto}//${window.location.host}/ws`, 700);
+            const wsProto = isHttps ? 'wss:' : 'ws:';
+            const wsUrl = (wsOverride && /^wss?:\/\//.test(wsOverride)) ? wsOverride : `${wsProto}//${window.location.host}/ws`;
+            state.wasm = await createNativeWsModule(wsUrl, 700);
             loadedNative = true;
             state.wasm._onGeomChanged = () => {
                 readGeometryFromWasm();
@@ -3672,7 +3677,7 @@ async function boot() {
     if (!loadedNative) {
         state.wasm = await createEngineCore();
     }
-    state.backendLabel = loadedNative ? 'Native WS' : 'WASM';
+    state.backendLabel = loadedNative ? 'Native WS' : (isStaticHost ? 'WASM (Static)' : 'WASM');
     syncEnable1dEulerFromSelector();
     initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
     requestAnimationFrame(tick);
