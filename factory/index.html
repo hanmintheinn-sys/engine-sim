@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>HM Part Factory — Modular CAD Shell</title>
+  <style>
+    :root { --bg:#0b1017; --panel:#111827; --border:#1f2937; --cyan:#00e5ff; --orange:#ff9900; --lime:#84cc16; --txt:#e5e7eb; --muted:#94a3b8; }
+    * { box-sizing:border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:13px/1.35 system-ui,sans-serif; overflow:hidden; }
+    .app { display:grid; grid-template-rows:44px 1fr auto; height:100%; }
+    header { display:flex; align-items:center; justify-content:space-between; padding:0 12px; background:var(--panel); border-bottom:1px solid var(--border); }
+    .brand { font-weight:700; letter-spacing:.5px; color:var(--cyan); }
+    .badge { font-size:11px; padding:2px 7px; border-radius:99px; border:1px solid var(--orange); color:var(--orange); }
+    main { display:grid; grid-template-columns:1fr 290px; min-height:0; }
+    #viewport { position:relative; min-height:240px; width:100%; height:100%; }
+    aside { background:var(--panel); border-left:1px solid var(--border); padding:10px; overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
+    .sec { border:1px solid var(--border); border-radius:8px; padding:8px; background:rgba(15,23,42,.65); }
+    .sec-h { font-size:11px; text-transform:uppercase; letter-spacing:.6px; color:var(--cyan); margin-bottom:6px; font-weight:700; }
+    select, button { width:100%; padding:7px 8px; border-radius:6px; border:1px solid var(--border); background:#0f172a; color:var(--txt); font:inherit; }
+    button { cursor:pointer; font-weight:600; }
+    .row2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
+    .btn-cyan { border-color:var(--cyan); color:var(--cyan); }
+    .btn-lime { border-color:var(--lime); color:var(--lime); }
+    .btn-org  { border-color:var(--orange); color:var(--orange); }
+    .ws-list { display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto; }
+    .ws-item { text-align:left; font-size:12px; padding:5px 7px; }
+    .ws-item.active { border-color:var(--cyan); background:rgba(0,229,255,.12); }
+    .param-row { display:flex; flex-direction:column; gap:2px; margin-bottom:6px; font-size:12px; }
+    .param-row span { display:flex; justify-content:space-between; }
+    .cyan { color:var(--cyan); } .muted { color:var(--muted); font-size:12px; }
+    footer { background:#090d14; border-top:1px solid var(--border); padding:6px 10px; font-family:monospace; font-size:11px; color:var(--lime); white-space:nowrap; overflow-x:auto; }
+    @media (max-width:760px) { main { grid-template-columns:1fr; grid-template-rows:1fr 44%; } aside { border-left:none; border-top:1px solid var(--border); } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand"><a href="../index.html" style="color:var(--muted);text-decoration:none;margin-right:8px;">&larr; Twin</a>HM PART FACTORY</div>
+      <div class="badge">OPTION-A +X • v1.1 + SHA-256</div>
+    </header>
+    <main>
+      <div id="viewport"></div>
+      <aside>
+        <div class="sec">
+          <div class="sec-h">1. Add Part (Plugin Registry)</div>
+          <select id="partTypeSelect"></select>
+          <div class="row2">
+            <button id="btnAdd" class="btn-cyan">+ Add Part</button>
+            <button id="btnDelete">Delete Sel</button>
+          </div>
+        </div>
+        <div class="sec">
+          <div class="sec-h">2. Workspace Parts</div>
+          <div id="wsList" class="ws-list"></div>
+          <div class="row2" style="margin-top:6px;">
+            <button id="btnClear">Clear All</button>
+            <button id="btnImportGlb">Import .GLB</button>
+            <input id="glbInput" type="file" accept=".glb" hidden />
+          </div>
+        </div>
+        <div class="sec">
+          <div class="sec-h">3. Parameters</div>
+          <div id="paramBox"></div>
+        </div>
+        <div class="sec">
+          <div class="sec-h">4. GLB 2.0 &amp; Registry Export</div>
+          <select id="frameSelect">
+            <option value="FACTORY_OPTION_A_X_AXIAL">Option A (+X Front • m)</option>
+            <option value="ENGINE_Z_AXIAL_Y_UP_M">Twin SO(3) (+Z Axial • m)</option>
+          </select>
+          <div class="row2">
+            <button id="btnExportGlb" class="btn-lime">Export .GLB</button>
+            <button id="btnExportReg" class="btn-org">Registry JSON</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <footer id="logBox">Ready.</footer>
+  </div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

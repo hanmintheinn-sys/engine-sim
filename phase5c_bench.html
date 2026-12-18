@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <link rel="icon" href="data:,">
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Phase 5C Bench — 20 kHz Oscilloscope & OBD-II Scanner</title>
+<style>
+  :root {
+    --bg:#0b0f14; --panel:#131a23; --border:#253244; --text:#e2e8f0;
+    --muted:#8fa1b8; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --accent:#38bdf8;
+  }
+  * { box-sizing:border-box; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  body { margin:0; padding:10px; background:var(--bg); color:var(--text); font-size:12px; }
+  h1 { margin:0 0 8px 0; font-size:15px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .badge { padding:2px 7px; border-radius:4px; font-weight:700; font-size:11px; background:#1e293b; color:var(--muted); }
+  .badge.ok { background:#14532d; color:#86efac; }
+  .badge.warn { background:#78350f; color:#fde68a; }
+  .badge.err { background:#7f1d1d; color:#fca5a5; }
+  .grid-top { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:6px; margin-bottom:10px; }
+  .kpi { background:var(--panel); border:1px solid var(--border); border-radius:6px; padding:6px 8px; }
+  .kpi .lbl { color:var(--muted); font-size:10px; text-transform:uppercase; }
+  .kpi .val { font-size:15px; font-weight:700; margin-top:2px; }
+  .layout { display:grid; grid-template-columns:1.45fr 1fr; gap:10px; }
+  @media (max-width:960px) { .layout { grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:10px; }
+  .card h2 { margin:0 0 8px 0; font-size:13px; color:var(--accent); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:6px; }
+  button, select, input[type="number"] {
+    background:#1e293b; color:var(--text); border:1px solid var(--border);
+    border-radius:5px; padding:5px 8px; font-size:12px; cursor:pointer;
+  }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:#0369a1; border-color:#0284c7; font-weight:700; }
+  button.active { background:#15803d; border-color:#22c55e; color:#fff; }
+  button.danger { background:#991b1b; border-color:#ef4444; color:#fff; }
+  label { color:var(--muted); display:inline-flex; align-items:center; gap:4px; }
+  input[type="range"] { accent-color:var(--accent); }
+  canvas { width:100%; height:310px; background:#05080c; border:1px solid var(--border); border-radius:6px; display:block; }
+  .ch-legend { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:6px; }
+  @media (max-width:640px) { .ch-legend { grid-template-columns:repeat(2,1fr); } }
+  .ch-box { border:1px solid var(--border); border-radius:5px; padding:4px 6px; background:#0d131a; }
+  .pin-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(155px,1fr)); gap:5px; max-height:200px; overflow-y:auto; }
+  .pin-item { display:flex; justify-content:space-between; align-items:center; background:#0d131a; border:1px solid var(--border); border-radius:4px; padding:3px 6px; }
+  .pin-item.faulted { border-color:var(--err); background:#2a1215; }
+  .smoke-bar { height:8px; border-radius:4px; overflow:hidden; display:flex; background:#1e293b; margin-top:4px; }
+  table.obd { width:100%; border-collapse:collapse; font-size:11px; margin-top:4px; }
+  table.obd th, table.obd td { border:1px solid var(--border); padding:4px 6px; text-align:left; }
+  table.obd th { background:#0d131a; color:var(--muted); font-weight:700; }
+  .ff-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(92px,1fr)); gap:5px; margin-top:6px; }
+  .ff-cell { background:#0d131a; border:1px solid var(--border); border-radius:4px; padding:4px 6px; }
+  .ff-cell .lbl { color:var(--muted); font-size:9px; text-transform:uppercase; }
+  .ff-cell .val { font-weight:700; font-size:12px; color:#fde68a; }
+</style>
+</head>
+<body>
+
+<h1>
+  <span>ENGINE-SIM PHASE 5C BENCH</span>
+  <span id="bSync" class="badge">SYNC: NONE</span>
+  <span id="bMil" class="badge">MIL: OFF</span>
+  <span id="bLimp" class="badge">LIMP: OFF</span>
+  <span id="bDtc" class="badge">DTC: 0</span>
+  <span id="bAc" class="badge">A/C: OFF</span>
+  <span id="bTime" class="badge">t = 0.000 s</span>
+</h1>
+
+<div class="grid-top">
+  <div class="kpi"><div class="lbl">Crank / ECU RPM</div><div class="val" id="kRpm">0 / 0</div></div>
+  <div class="kpi"><div class="lbl">MAP / Boost (kPa)</div><div class="val" id="kMap">101 / 101</div></div>
+  <div class="kpi"><div class="lbl">Rail / Oil (bar)</div><div class="val" id="kPress">0.0 / 0.0</div></div>
+  <div class="kpi"><div class="lbl">Lambda / STFT</div><div class="val" id="kLam">1.00 / +0%</div></div>
+  <div class="kpi"><div class="lbl">Ign / InjPW</div><div class="val" id="kIgn">0° / 0.0ms</div></div>
+  <div class="kpi"><div class="lbl">CLT / Head (°C)</div><div class="val" id="kTemp">85 / 85</div></div>
+  <div class="kpi"><div class="lbl">VBATT / GND Off</div><div class="val" id="kVolt">12.6V / 0mV</div></div>
+  <div class="kpi">
+    <div class="lbl">Opacity / DPF</div>
+    <div class="val" id="kSmoke">0.0% / 0%</div>
+    <div class="smoke-bar">
+      <div id="sBlk" style="background:#52525b;width:0%"></div>
+      <div id="sBlu" style="background:#38bdf8;width:0%"></div>
+      <div id="sWht" style="background:#f8fafc;width:0%"></div>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <!-- LEFT: LIVE 20 kHz DIGITAL OSCILLOSCOPE + ENGINE CONTROLS -->
+  <div>
+    <div class="card">
+      <h2>
+        <span>4-Channel Live Oscilloscope (20 kHz / 50 µs)</span>
+        <span class="row" style="margin:0;">
+          <button id="btnHold">RUN</button>
+          <select id="selTimebase">
+            <option value="200">10 ms (1 ms/div)</option>
+            <option value="400">20 ms (2 ms/div)</option>
+            <option value="1000" selected>50 ms (5 ms/div)</option>
+            <option value="2000">100 ms (10 ms/div)</option>
+          </select>
+          <select id="selTrigCh">
+            <option value="0">Trig: CKP</option>
+            <option value="1">Trig: CMP</option>
+            <option value="2" selected>Trig: IGN1</option>
+            <option value="3">Trig: INJ1</option>
+            <option value="4">Trig: P_cyl1</option>
+          </select>
+          <label>Lvl <input id="inpTrigLvl" type="number" step="0.5" value="2.0" style="width:56px;"></label>
+        </span>
+      </h2>
+      <canvas id="scopeCanvas" width="900" height="310"></canvas>
+      <div class="ch-legend" id="chLegend"></div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Engine & Testbench Controls</span>
+        <span class="row" style="margin:0;">
+          <select id="selEngType">
+            <option value="0" selected>SI Gasoline (I4)</option>
+            <option value="1">CI Diesel CRDI (I4)</option>
+          </select>
+          <button id="btnInit" class="primary">Reset / Init</button>
+          <button id="btnPause">Sim: RUN</button>
+        </span>
+      </h2>
+      <div class="row">
+        <button id="btnKeyRun" class="active">KEY RUN: ON</button>
+        <button id="btnCrank">HOLD CRANK</button>
+        <button id="btnAutoStart" class="primary">Auto Crank → Idle</button>
+        <button id="btnAc">A/C Clutch: OFF</button>
+        <button id="btnBal">Balancer: ON</button>
+      </div>
+      <div class="row">
+        <label style="flex:1;">Pedal: <b id="vPedal">0%</b>
+          <input id="slPedal" type="range" min="0" max="100" value="0" style="flex:1;">
+        </label>
+        <label style="flex:1;">Dyno Load: <b id="vDyno">0 Nm</b>
+          <input id="slDyno" type="range" min="0" max="200" value="0" style="flex:1;">
+        </label>
+        <label>Speed:
+          <select id="selSimSpeed">
+            <option value="0.25">0.25× Slow</option>
+            <option value="0.5">0.5× Half</option>
+            <option value="1.0" selected>1.0× Real-Time</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="color:var(--muted); font-size:11px; margin:0;">
+        <span id="subInfo">Throt: 0.0° | A/C Torque: 0.0 Nm | Crankcase: 0.0 kPa</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT: OBD-II SCANNER + HARNESS & ENGINE FAULT PANEL -->
+  <div>
+    <div class="card">
+      <h2>
+        <span>OBD-II DTC & Freeze-Frame Scanner</span>
+        <span class="row" style="margin:0;">
+          <button id="btnReadDtc" class="primary">Read DTCs</button>
+          <button id="btnClearDtc" class="danger">Clear DTCs</button>
+        </span>
+      </h2>
+      <table class="obd">
+        <thead>
+          <tr><th>P-Code</th><th>Status</th><th>Cnt</th><th>SAE J2012 Description</th></tr>
+        </thead>
+        <tbody id="obdTbody">
+          <tr><td colspan="4" style="color:var(--ok);">No DTCs Stored (System Ready)</td></tr>
+        </tbody>
+      </table>
+      <div style="color:var(--muted);margin-top:8px;font-size:11px;display:flex;justify-content:space-between;">
+        <span>Freeze-Frame (Mode $02 — First Confirmed DTC)</span>
+        <span id="ffTrigger" style="color:#fde68a;font-weight:700;">—</span>
+      </div>
+      <div class="ff-grid" id="ffGrid">
+        <div class="ff-cell"><div class="lbl">FF RPM</div><div class="val" id="ffRpm">—</div></div>
+        <div class="ff-cell"><div class="lbl">FF MAP</div><div class="val" id="ffMap">—</div></div>
+        <div class="ff-cell"><div class="lbl">FF CLT</div><div class="val" id="ffClt">—</div></div>
+        <div class="ff-cell"><div class="lbl">FF VBATT</div><div class="val" id="ffVbat">—</div></div>
+        <div class="ff-cell"><div class="lbl">FF Lambda</div><div class="val" id="ffLam">—</div></div>
+        <div class="ff-cell"><div class="lbl">FF Time</div><div class="val" id="ffTime">—</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>Wire & Harness Pin Faults</span>
+        <span class="row" style="margin:0;">
+          <button id="btnGndCorr">GND Strap: OK</button>
+          <button id="btnSwapTps">Swap TPS1↔TPS2</button>
+          <button id="btnClearFaults">Clear All</button>
+        </span>
+      </h2>
+      <div style="color:var(--muted);margin-bottom:4px;">Sensor Pins (Engine → ECU)</div>
+      <div class="pin-grid" id="sensGrid"></div>
+      <div style="color:var(--muted);margin:8px 0 4px 0;">Actuator Pins (ECU → Engine)</div>
+      <div class="pin-grid" id="actGrid"></div>
+    </div>
+
+    <div class="card">
+      <h2><span>Engine Mechanical / Fluid Faults</span></h2>
+      <div class="row">
+        <select id="selEngFault" style="flex:1;"></select>
+        <input id="inpEngFaultVal" type="number" step="0.1" value="1.0" style="width:70px;">
+        <button id="btnApplyEngFault" class="danger">Apply</button>
+        <button id="btnZeroEngFault">Zero</button>
+      </div>
+      <div id="activeFaultLog" style="color:var(--warn);font-size:11px;min-height:16px;">No active engine faults injected.</div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import createEngineModule from './engine_core.mjs';
+import { createNativeWsModule } from './ws_bridge.js';
+
+const CH_META = [
+  { name: 'CKP (V)',      min: -12, max: 12,  color: '#facc15' },
+  { name: 'CMP (V)',      min: -1,  max: 6,   color: '#38bdf8' },
+  { name: 'IGN1 (V)',     min: -1,  max: 16,  color: '#f87171' },
+  { name: 'INJ1 (V)',     min: -1,  max: 16,  color: '#4ade80' },
+  { name: 'P_cyl1 (bar)', min: 0,   max: 80,  color: '#fb923c' },
+  { name: 'MAP (V)',      min: 0,   max: 5.5, color: '#c084fc' },
+  { name: 'TPS1 (V)',     min: 0,   max: 5.5, color: '#2dd4bf' },
+  { name: 'O2 (V)',       min: 0,   max: 5.5, color: '#e879f9' },
+];
+
+const PCODE_DESC = {
+  16: 'Crankshaft/Camshaft Position Correlation (Bank 1 Sensor A)',
+  87: 'Fuel Rail/System Pressure - Too Low',
+  106: 'MAP/BARO Circuit Range/Performance',
+  107: 'MAP Sensor Circuit Low Input (Short GND)',
+  108: 'MAP Sensor Circuit High Input (Short VBATT)',
+  112: 'IAT Sensor 1 Circuit Low Input (Short GND)',
+  113: 'IAT Sensor 1 Circuit High Input (Open)',
+  117: 'ECT/CLT Sensor Circuit Low Input (Short GND)',
+  118: 'ECT/CLT Sensor Circuit High Input (Open)',
+  122: 'TPS Sensor A Circuit Low Input (Short GND)',
+  123: 'TPS Sensor A Circuit High Input (Short VBATT)',
+  130: 'O2 Sensor Circuit Performance / Short VBATT',
+  134: 'O2 Sensor Circuit No Activity Detected (Open/Low)',
+  201: 'Injector Circuit/Open - Cylinder 1',
+  217: 'Engine Coolant Over Temperature Condition (Thermal Limp)',
+  234: 'Turbocharger Overboost Condition (Boost Limp)',
+  335: 'Crankshaft Position Sensor A Circuit / Sync Lost',
+  340: 'Camshaft Position Sensor A Circuit / Signal Loss',
+  351: 'Ignition Coil A Primary/Secondary Circuit',
+  524: 'Engine Oil Pressure Too Low (Lubrication Limp)',
+  562: 'System Voltage Low (Charging/Battery)',
+  606: 'ECM/PCM Processor Watchdog Timeout',
+  2002: 'Diesel Particulate Filter Efficiency Below Threshold (Clogged)',
+  2135: 'TPS Sensor A/B Voltage Correlation (Limp-Home)',
+};
+
+const SENS_PINS   = ['CKP','CMP','MAP','TPS1','TPS2','CLT','IAT','O2','KNOCK','VBATT'];
+const ACT_PINS    = ['INJ1','IGN1','ETC','IACV','WG','SCV','LP_PUMP','STARTER'];
+const WIRE_FAULTS = ['NONE','OPEN','SHORT_GND','SHORT_VBAT','HIGH_RES'];
+const ENG_FAULTS  = [{"id": 0, "name": "CL_FAULT_RING_STUCK_CYL0"}, {"id": 1, "name": "CL_FAULT_VALVE_LEAK_CYL0"}, {"id": 2, "name": "CL_FAULT_ETC_LIMP"}, {"id": 3, "name": "CL_FAULT_VAC_LEAK"}, {"id": 4, "name": "CL_FAULT_WG_STUCK_CLOSED"}, {"id": 5, "name": "CL_FAULT_WG_STUCK_OPEN"}, {"id": 6, "name": "CL_FAULT_O2_OPEN"}, {"id": 7, "name": "CL_FAULT_HEAD_GASKET_BLOWN"}, {"id": 8, "name": "CL_FAULT_COOL_PUMP_BROKEN"}, {"id": 9, "name": "CL_FAULT_COOL_THERMO_CLOSED"}, {"id": 10, "name": "CL_FAULT_OIL_STARVE"}, {"id": 11, "name": "CL_FAULT_FUEL_LP_DEAD"}, {"id": 12, "name": "CL_FAULT_FUEL_FILTER_CLOG"}, {"id: 13, "name": "CL_FAULT_IGN_OPEN_PRI_CYL0"}, {"id": 14, "name": "CL_FAULT_PLUG_FOULED_CYL0"}, {"id": 15, "name": "CL_FAULT_PCV_STUCK_OPEN"}, {"id": 16, "name": "CL_FAULT_AC_SEIZED"}, {"id": 17, "name": "CL_FAULT_TIMING_JUMPED_TEETH"}, {"id": 18, "name": "CL_FAULT_DPF_CLOGGED"}, {"id": 19, "name": "CL_FAULT_TIMING_SNAPPED"}, {"id": 20, "name": "CL_FAULT_PULLEY_DELAM"}, {"id": 21, "name": "CL_FAULT_BAL_BELT_BROKEN"}, {"id": 22, "name": "CL_FAULT_BAL_PHASE_180"}, {"id": 23, "name": "CL_FAULT_MOUNT_TORN"}];
+
+let M = null;
+let simRunning = true, scopeHold = false;
+let keyRun = 1, keyCrank = 0, acCmd = 0, gndCorr = 0, autoCrankTimer = 0;
+let activeChannels = [0, 1, 2, 4];
+const activeEngFaults = new Map();
+
+const $ = (id) => document.getElementById(id);
+const fmtP = (code) => code > 0 ? ('P' + String(code).padStart(4, '0')) : '—';
+
+function buildPinGrid(containerId, pins, isAct) {
+  const el = $(containerId);
+  el.innerHTML = '';
+  pins.forEach((name, idx) => {
+    const div = document.createElement('div');
+    div.className = 'pin-item';
+    div.innerHTML = `<span>${name}</span>`;
+    const sel = document.createElement('select');
+    sel.style.padding = '2px 4px';
+    sel.style.fontSize = '11px';
+    WIRE_FAULTS.forEach((f, fi) => {
+      const o = document.createElement('option');
+      o.value = fi; o.textContent = f;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('change', () => {
+      const v = parseInt(sel.value, 10);
+      div.classList.toggle('faulted', v !== 0);
+      if (isAct) M._wasm_set_harness_act_fault(idx, v);
+      else       M._wasm_set_harness_sens_fault(idx, v);
+    });
+    div.appendChild(sel);
+    el.appendChild(div);
+  });
+}
+
+function buildChannelLegend() {
+  const el = $('chLegend');
+  el.innerHTML = '';
+  for (let slot = 0; slot < 4; slot++) {
+    const box = document.createElement('div');
+    box.className = 'ch-box';
+    const sel = document.createElement('select');
+    sel.style.width = '100%'; sel.style.padding = '2px';
+    CH_META.forEach((c, ci) => {
+      const o = document.createElement('option');
+      o.value = ci; o.textContent = `CH${slot+1}: ${c.name}`;
+      if (ci === activeChannels[slot]) o.selected = true;
+      sel.appendChild(o);
+    });
+    const stat = document.createElement('div');
+    stat.id = `chStat${slot}`;
+    stat.style.fontSize = '10px';
+    stat.style.marginTop = '3px';
+    stat.style.color = CH_META[activeChannels[slot]].color;
+    sel.addEventListener('change', () => {
+      activeChannels[slot] = parseInt(sel.value, 10);
+      stat.style.color = CH_META[activeChannels[slot]].color;
+    });
+    box.appendChild(sel);
+    box.appendChild(stat);
+    el.appendChild(box);
+  }
+}
+
+function updateObdScanner() {
+  const maxDtc = M._wasm_cl_get_dtc_max();
+  const tbody = $('obdTbody');
+  const rows = [];
+  for (let i = 1; i < maxDtc; i++) {
+    const st = M._wasm_cl_get_dtc_status(i);
+    if (st === 0) continue;
+    const pcode = M._wasm_cl_get_dtc_pcode(i);
+    const cnt   = M._wasm_cl_get_dtc_debounce(i);
+    const stBadge = st === 2
+      ? '<span class="badge err">CONFIRMED</span>'
+      : '<span class="badge warn">PENDING</span>';
+    const desc = PCODE_DESC[pcode] || `ECU Diagnostic Fault Slot #${i}`;
+    rows.push(`<tr><td style="font-weight:700;color:#fca5a5;">${fmtP(pcode)}</td><td>${stBadge}</td><td>${cnt}</td><td>${desc}</td></tr>`);
+  }
+  if (rows.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" style="color:var(--ok);">No DTCs Stored (System Pass)</td></tr>';
+  } else {
+    tbody.innerHTML = rows.join('');
+  }
+
+  if (M._wasm_cl_get_ff_valid()) {
+    $('ffTrigger').textContent = `Trigger: ${fmtP(M._wasm_cl_get_ff_pcode())}`;
+    $('ffRpm').textContent     = `${M._wasm_cl_get_ff_rpm().toFixed(0)} RPM`;
+    $('ffMap').textContent     = `${(M._wasm_cl_get_ff_map_pa() * 1e-3).toFixed(1)} kPa`;
+    $('ffClt').textContent     = `${(M._wasm_cl_get_ff_clt_k() - 273.15).toFixed(1)} °C`;
+    $('ffVbat').textContent    = `${M._wasm_cl_get_ff_vbatt_v().toFixed(2)} V`;
+    $('ffLam').textContent     = `${M._wasm_cl_get_ff_lambda().toFixed(3)}`;
+    $('ffTime').textContent    = `${M._wasm_cl_get_ff_time_s().toFixed(2)} s`;
+  } else {
+    $('ffTrigger').textContent = 'No Freeze-Frame';
+    ['ffRpm','ffMap','ffClt','ffVbat','ffLam','ffTime'].forEach((id) => $(id).textContent = '—');
+  }
+}
+
+function initEngine() {
+  const engType = parseInt($('selEngType').value, 10);
+  M._wasm_cl_init(4, engType, 358.15, 99);
+  M._wasm_cl_scope_reset();
+  keyRun = 1; keyCrank = 0; acCmd = 0; gndCorr = 0; autoCrankTimer = 0;
+  activeEngFaults.clear();
+  updateControlButtons();
+  buildPinGrid('sensGrid', SENS_PINS, false);
+  buildPinGrid('actGrid',  ACT_PINS,  true);
+  $('activeFaultLog').textContent = 'No active engine faults injected.';
+  pushControls();
+  updateTelemetry();
+  updateObdScanner();
+}
+
+function updateControlButtons() {
+  $('btnKeyRun').classList.toggle('active', keyRun === 1);
+  $('btnKeyRun').textContent = keyRun ? 'KEY RUN: ON' : 'KEY RUN: OFF';
+  $('btnCrank').classList.toggle('active', keyCrank === 1);
+  $('btnAc').classList.toggle('active', acCmd === 1);
+  $('btnAc').textContent = acCmd ? 'A/C Clutch: ON' : 'A/C Clutch: OFF';
+  if ($('btnBal') && M && M._wasm_cl_get_balancer_enabled) {
+    const balEn = M._wasm_cl_get_balancer_enabled() === 1;
+    $('btnBal').classList.toggle('active', balEn);
+    $('btnBal').textContent = balEn ? 'Balancer: ON' : 'Balancer: OFF';
+  }
+  $('btnGndCorr').classList.toggle('danger', gndCorr === 1);
+  $('btnGndCorr').textContent = gndCorr ? 'GND Strap: CORRODED' : 'GND Strap: OK';
+}
+
+function pushControls() {
+  const pedal = parseFloat($('slPedal').value) / 100.0;
+  const dyno  = parseFloat($('slDyno').value);
+  $('vPedal').textContent = `${Math.round(pedal * 100)}%`;
+  $('vDyno').textContent  = `${Math.round(dyno)} Nm`;
+  M._wasm_cl_set_controls(keyRun, keyCrank, pedal, acCmd, dyno, dyno > 0.5 ? 1 : 0);
+}
+
+function drawScope() {
+  const canvas = $('scopeCanvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#05080c';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = '#14202e';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 10; i++) {
+    const x = (W * i) / 10;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let j = 1; j < 8; j++) {
+    const y = (H * j) / 8;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  const ptr  = M._wasm_cl_get_scope_ptr() >> 2;
+  const cap  = M._wasm_cl_get_scope_cap();
+  const nCh  = M._wasm_cl_get_scope_ch();
+  const wIdx = M._wasm_cl_get_scope_write_idx() >>> 0;
+  const heap = M.HEAPF32;
+
+  const winSamples = Math.min(parseInt($('selTimebase').value, 10), cap - 2);
+  const trigCh  = parseInt($('selTrigCh').value, 10);
+  const trigLvl = parseFloat($('inpTrigLvl').value);
+
+  let startOff = wIdx - winSamples;
+  const searchLen = Math.min(cap - winSamples - 2, 800);
+  for (let back = winSamples; back < winSamples + searchLen; back++) {
+    const idx1 = ((wIdx - back) >>> 0) % cap;
+    const idx0 = ((wIdx - back - 1) >>> 0) % cap;
+    const v1 = heap[ptr + idx1 * nCh + trigCh];
+    const v0 = heap[ptr + idx0 * nCh + trigCh];
+    if (v0 < trigLvl && v1 >= trigLvl) {
+      startOff = wIdx - back;
+      break;
+    }
+  }
+
+  for (let slot = 0; slot < 4; slot++) {
+    const ch = activeChannels[slot];
+    const meta = CH_META[ch];
+    const bandTop = (H / 4) * slot + 6;
+    const bandH   = (H / 4) - 12;
+
+    let vmin = 1e9, vmax = -1e9;
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < winSamples; i++) {
+      const sIdx = ((startOff + i) >>> 0) % cap;
+      const v = heap[ptr + sIdx * nCh + ch];
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+      const norm = Math.max(0, Math.min(1, (v - meta.min) / (meta.max - meta.min)));
+      const x = (i / (winSamples - 1)) * W;
+      const y = bandTop + bandH * (1.0 - norm);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    ctx.fillStyle = meta.color;
+    ctx.font = '11px monospace';
+    ctx.fillText(`CH${slot+1} ${meta.name}`, 6, bandTop + 11);
+    $(`chStat${slot}`).textContent = `min:${vmin.toFixed(2)} max:${vmax.toFixed(2)}`;
+  }
+}
+
+function updateTelemetry() {
+  const rpm    = M._wasm_cl_get_rpm();
+  const ecuRpm = M._wasm_cl_get_ecu_rpm();
+  const mapKpa = M._wasm_cl_get_map_pa() * 1e-3;
+  const bstKpa = M._wasm_cl_get_p_boost_pa() * 1e-3;
+  const railB  = M._wasm_cl_get_p_rail_pa() * 1e-5;
+  const oilB   = M._wasm_cl_get_p_oil_pa() * 1e-5;
+  const lam    = M._wasm_cl_get_lambda();
+  const stft   = M._wasm_cl_get_stft() * 100.0;
+  const cltC   = M._wasm_cl_get_t_coolant_k() - 273.15;
+  const headC  = M._wasm_cl_get_t_head_k() - 273.15;
+  const vbat   = M._wasm_cl_get_v_batt_v();
+  const opac   = M._wasm_cl_get_opacity_pct();
+  const simT   = M._wasm_cl_get_sim_time_s();
+  const throt  = M._wasm_cl_get_throt_deg();
+  const sync   = M._wasm_cl_get_sync_mode();
+  const dtc    = M._wasm_cl_get_dtc_count();
+  const mil    = M._wasm_cl_get_mil();
+  const limp   = M._wasm_cl_get_limp_home();
+  const acEng  = M._wasm_cl_get_ac_engaged();
+
+  const tauAc  = M._wasm_cl_get_extra_telem(0);
+  const pccKpa = M._wasm_cl_get_extra_telem(1) * 1e-3;
+  const sBlk   = M._wasm_cl_get_extra_telem(2) * 100.0;
+  const sBlu   = M._wasm_cl_get_extra_telem(3) * 100.0;
+  const sWht   = M._wasm_cl_get_extra_telem(4) * 100.0;
+  const dpfPct = M._wasm_cl_get_extra_telem(5) * 100.0;
+  const vGndMv = M._wasm_cl_get_extra_telem(6) * 1e3;
+  const ignAdv = M._wasm_cl_get_extra_telem(7);
+  const injPw  = M._wasm_cl_get_extra_telem(8);
+
+  $('kRpm').textContent   = `${rpm.toFixed(0)} / ${ecuRpm.toFixed(0)}`;
+  $('kMap').textContent   = `${mapKpa.toFixed(1)} / ${bstKpa.toFixed(1)}`;
+  $('kPress').textContent = `${railB.toFixed(1)} / ${oilB.toFixed(2)}`;
+  $('kLam').textContent   = `${lam.toFixed(3)} / ${stft >= 0 ? '+' : ''}${stft.toFixed(1)}%`;
+  $('kIgn').textContent   = `${ignAdv.toFixed(1)}° / ${injPw.toFixed(2)}ms`;
+  $('kTemp').textContent  = `${cltC.toFixed(1)} / ${headC.toFixed(1)}`;
+  $('kVolt').textContent  = `${vbat.toFixed(2)}V / ${vGndMv.toFixed(0)}mV`;
+  $('kSmoke').textContent = `${opac.toFixed(1)}% / ${dpfPct.toFixed(0)}%`;
+  $('sBlk').style.width   = `${sBlk.toFixed(0)}%`;
+  $('sBlu').style.width   = `${sBlu.toFixed(0)}%`;
+  $('sWht').style.width   = `${sWht.toFixed(0)}%`;
+
+  const syncNames = ['NONE','HALF_360','FULL_720'];
+  $('bSync').textContent = `SYNC: ${syncNames[sync] || sync}`;
+  $('bSync').className   = `badge ${sync === 2 ? 'ok' : (sync === 1 ? 'warn' : '')}`;
+  $('bMil').textContent  = mil ? 'MIL: ON' : 'MIL: OFF';
+  $('bMil').className    = `badge ${mil ? 'err' : 'ok'}`;
+  $('bLimp').textContent = limp ? 'LIMP: ACTIVE' : 'LIMP: OFF';
+  $('bLimp').className   = `badge ${limp ? 'err' : ''}`;
+  $('bDtc').textContent  = `DTC: ${dtc}`;
+  $('bDtc').className    = `badge ${dtc > 0 ? 'warn' : ''}`;
+  $('bAc').textContent   = acEng ? 'A/C: ENGAGED' : 'A/C: OFF';
+  $('bAc').className     = `badge ${acEng ? 'ok' : ''}`;
+  $('bTime').textContent = `t = ${simT.toFixed(3)} s`;
+  $('subInfo').textContent = `Throt: ${throt.toFixed(1)}° | A/C Torque: ${tauAc.toFixed(1)} Nm | Crankcase: ${pccKpa >= 0 ? '+' : ''}${pccKpa.toFixed(2)} kPa`;
+}
+
+let lastTs = 0, obdCounter = 0;
+function loop(ts) {
+  if (!lastTs) lastTs = ts;
+  let dt = Math.min((ts - lastTs) / 1000.0, 0.033);
+  lastTs = ts;
+
+  if (simRunning) {
+    const speed = parseFloat($('selSimSpeed').value);
+    const simDt = dt * speed;
+    if (autoCrankTimer > 0) {
+      autoCrankTimer -= simDt;
+      if (autoCrankTimer <= 0 || (M._wasm_cl_get_sync_mode() === 2 && M._wasm_cl_get_rpm() > 480)) {
+        autoCrankTimer = 0;
+        keyCrank = 0;
+        updateControlButtons();
+        pushControls();
+      }
+    }
+    M._wasm_cl_step_scope_frame(simDt);
+    updateTelemetry();
+    if (++obdCounter >= 6) { obdCounter = 0; updateObdScanner(); }
+    if (!scopeHold) drawScope();
+  } else if (M && M.isNativeWs) {
+    updateTelemetry();
+    if (++obdCounter >= 10) { obdCounter = 0; updateObdScanner(); }
+    if (!scopeHold) drawScope();
+  }
+  requestAnimationFrame(loop);
+}
+
+async function bootBench() {
+  const params = new URLSearchParams(window.location.search);
+  const pref = params.get('backend') || 'auto';
+  let mod = null;
+  if (pref !== 'wasm' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+    try {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      mod = await createNativeWsModule(`${wsProto}//${window.location.host}/ws`, 700);
+      mod._onGeomChanged = () => {
+        updateControlButtons();
+        updateTelemetry();
+        updateObdScanner();
+        if (!scopeHold) drawScope();
+      };
+    } catch (_err) {
+      mod = null;
+    }
+  }
+  if (!mod) {
+    mod = await createEngineModule();
+  }
+  return mod;
+}
+
+bootBench().then((mod) => {
+  M = mod;
+  buildChannelLegend();
+  const selEF = $('selEngFault');
+  ENG_FAULTS.forEach((f) => {
+    const o = document.createElement('option');
+    o.value = f.id; o.textContent = `[${f.id}] ${f.name}`;
+    selEF.appendChild(o);
+  });
+
+  $('btnInit').onclick = initEngine;
+  $('selEngType').onchange = initEngine;
+  $('btnPause').onclick = () => {
+    simRunning = !simRunning;
+    if (typeof M._ws_set_paused === 'function') {
+      M._ws_set_paused(simRunning ? 0 : 1);
+    }
+    $('btnPause').textContent = simRunning ? 'Sim: RUN' : 'Sim: PAUSED';
+  };
+  $('btnHold').onclick = () => {
+    scopeHold = !scopeHold;
+    $('btnHold').textContent = scopeHold ? 'HOLD' : 'RUN';
+    $('btnHold').classList.toggle('danger', scopeHold);
+  };
+  $('btnKeyRun').onclick = () => { keyRun = keyRun ? 0 : 1; updateControlButtons(); pushControls(); };
+  $('btnCrank').onmousedown = $('btnCrank').ontouchstart = (e) => { e.preventDefault(); keyCrank = 1; updateControlButtons(); pushControls(); };
+  $('btnCrank').onmouseup = $('btnCrank').onmouseleave = $('btnCrank').ontouchend = () => { keyCrank = 0; updateControlButtons(); pushControls(); };
+  $('btnAutoStart').onclick = () => {
+    keyRun = 1; keyCrank = 1; autoCrankTimer = 1.2;
+    updateControlButtons(); pushControls();
+  };
+  $('btnAc').onclick = () => { acCmd = acCmd ? 0 : 1; updateControlButtons(); pushControls(); };
+  $('btnBal').onclick = () => {
+    if (!M) return;
+    const en = M._wasm_cl_get_balancer_enabled();
+    M._wasm_cl_set_balancer_enabled(en ? 0 : 1);
+    const nxt = M._wasm_cl_get_balancer_enabled();
+    $('btnBal').classList.toggle('active', nxt === 1);
+    $('btnBal').textContent = nxt ? 'Balancer: ON' : 'Balancer: OFF';
+  };
+  $('btnReadDtc').onclick = updateObdScanner;
+  $('btnClearDtc').onclick = () => { M._wasm_clear_dtcs(); updateTelemetry(); updateObdScanner(); };
+  $('slPedal').oninput = pushControls;
+  $('slDyno').oninput  = pushControls;
+
+  $('btnGndCorr').onclick = () => {
+    gndCorr = gndCorr ? 0 : 1;
+    M._wasm_set_harness_gnd_corroded(gndCorr);
+    updateControlButtons();
+  };
+  $('btnSwapTps').onclick = () => M._wasm_swap_harness_sens_pins(3, 4);
+  $('btnClearFaults').onclick = () => {
+    SENS_PINS.forEach((_, i) => M._wasm_set_harness_sens_fault(i, 0));
+    ACT_PINS.forEach((_, i)  => M._wasm_set_harness_act_fault(i, 0));
+    ENG_FAULTS.forEach((f)   => M._wasm_set_engine_fault(f.id, 0.0));
+    gndCorr = 0; M._wasm_set_harness_gnd_corroded(0);
+    activeEngFaults.clear();
+    $('activeFaultLog').textContent = 'All faults cleared.';
+    buildPinGrid('sensGrid', SENS_PINS, false);
+    buildPinGrid('actGrid',  ACT_PINS,  true);
+    updateControlButtons();
+  };
+
+  $('btnApplyEngFault').onclick = () => {
+    const id  = parseInt(selEF.value, 10);
+    const val = parseFloat($('inpEngFaultVal').value);
+    const nm  = selEF.options[selEF.selectedIndex].textContent;
+    M._wasm_set_engine_fault(id, val);
+    activeEngFaults.set(nm, val);
+    $('activeFaultLog').textContent = [...activeEngFaults.entries()].map(([k,v]) => `${k}=${v}`).join(' | ');
+  };
+  $('btnZeroEngFault').onclick = () => {
+    const id = parseInt(selEF.value, 10);
+    const nm = selEF.options[selEF.selectedIndex].textContent;
+    M._wasm_set_engine_fault(id, 0.0);
+    activeEngFaults.delete(nm);
+    $('activeFaultLog').textContent = activeEngFaults.size
+      ? [...activeEngFaults.entries()].map(([k,v]) => `${k}=${v}`).join(' | ')
+      : 'No active engine faults injected.';
+  };
+
+  initEngine();
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>

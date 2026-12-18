@@ -1,0 +1,1461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <link rel="icon" href="data:,">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Engine Digital Twin — C99 WASM 3D + Phase 5C Diagnostic Bench</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131822;
+      --panel-alt: #181f2c;
+      --border: #253042;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --accent-2: #f97316;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      min-height: 100%;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      max-width: 1640px;
+      margin: 0 auto;
+      padding: 10px;
+      gap: 10px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 10px var(--ok);
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .brand small {
+      display: block;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .pill {
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pill.ok {
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.45);
+      background: rgba(34, 197, 94, 0.12);
+    }
+
+    .pill.warn {
+      color: #fde68a;
+      border-color: rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.14);
+    }
+
+    .pill.danger {
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.16);
+    }
+
+    .pill.info {
+      color: #bae6fd;
+      border-color: rgba(56, 189, 248, 0.45);
+      background: rgba(56, 189, 248, 0.12);
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(360px, 1fr);
+      gap: 10px;
+      flex: 1;
+    }
+
+    .left-col, .right-col {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--panel-alt);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .glb-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: var(--panel-alt);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      font-size: 11px;
+    }
+    .glb-bar button, .glb-bar select {
+      background: #0f1623;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .glb-bar button:hover:not(:disabled) {
+      border-color: #38bdf8;
+      color: #38bdf8;
+    }
+    .glb-bar button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .glb-bar .glb-status {
+      margin-left: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      color: #94a3b8;
+    }
+    .glb-mapper-panel {
+      background: #0d131e;
+      border-bottom: 1px solid rgba(56, 189, 248, 0.25);
+      padding: 8px 10px;
+      font-size: 11px;
+    }
+    .nm-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .nm-toolbar input, .nm-toolbar select, .nm-toolbar button {
+      background: #0f1623;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-size: 11px;
+    }
+    .nm-toolbar .nm-search { width: 145px; }
+    .nm-toolbar .nm-off-grp {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      color: #94a3b8;
+    }
+    .nm-toolbar .nm-off-grp input { width: 48px; text-align: right; }
+    .nm-toolbar button { cursor: pointer; }
+    .nm-toolbar button:hover { border-color: #38bdf8; color: #38bdf8; }
+    .nm-toolbar .nm-chk { display: inline-flex; align-items: center; gap: 4px; color: #cbd5e1; cursor: pointer; }
+    .nm-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px;
+      color: #94a3b8;
+      margin-bottom: 6px;
+    }
+    .nm-table-wrap {
+      max-height: 210px;
+      overflow-y: auto;
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 5px;
+    }
+    .nm-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    .nm-table th {
+      position: sticky;
+      top: 0;
+      background: #131b2b;
+      color: #94a3b8;
+      text-align: left;
+      padding: 4px 6px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .nm-table td {
+      padding: 3px 6px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    }
+    .nm-table tr.nm-row-hi { background: rgba(56, 189, 248, 0.12); }
+    .nm-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #e2e8f0; }
+    .nm-tris { color: #64748b; font-size: 10px; margin-left: 4px; }
+    .nm-role-sel {
+      width: 100%;
+      background: #0f1623;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 4px;
+      padding: 2px 5px;
+      font-size: 11px;
+    }
+    .nm-hi-btn {
+      background: #111827;
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 4px;
+      padding: 1px 5px;
+      cursor: pointer;
+    }
+    .nm-hi-btn.active, .nm-hi-btn:hover { border-color: #38bdf8; color: #38bdf8; }
+    .nm-badge {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .nm-badge-auto     { background: rgba(34, 197, 94, 0.18);  color: #4ade80; }
+    .nm-badge-manual   { background: rgba(56, 189, 248, 0.22); color: #38bdf8; }
+    .nm-badge-static   { background: rgba(148, 163, 184, 0.15); color: #94a3b8; }
+    .nm-badge-conflict { background: rgba(239, 68, 68, 0.22);  color: #f87171; }
+    .viewport-wrap {
+      position: relative;
+      width: 100%;
+      height: 445px;
+      background: radial-gradient(circle at 50% 35%, #162033 0%, #090c12 80%);
+      touch-action: none;
+      user-select: none;
+    }
+
+    #viewport-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .viewport-hud {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      pointer-events: none;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .hud-tag {
+      background: rgba(11, 14, 20, 0.8);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 6px;
+      padding: 3px 7px;
+      color: #cbd5e1;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    button, select, input[type="number"] {
+      font-family: inherit;
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1d2636;
+      color: var(--text);
+      padding: 5px 9px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, transform 0.06s;
+    }
+
+    input[type="number"] {
+      cursor: text;
+    }
+
+    button:hover, select:hover {
+      border-color: var(--accent);
+      background: #232f44;
+    }
+
+    button:active {
+      transform: translateY(1px);
+    }
+
+    button.active {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+
+    button.primary {
+      background: rgba(34, 197, 94, 0.2);
+      border-color: rgba(34, 197, 94, 0.65);
+      color: #bbf7d0;
+      font-weight: 600;
+    }
+
+    button.starter-btn {
+      background: rgba(249, 115, 22, 0.2);
+      border-color: rgba(249, 115, 22, 0.65);
+      color: #fed7aa;
+      font-weight: 700;
+      padding: 9px 12px;
+      touch-action: manipulation;
+      user-select: none;
+    }
+
+    button.starter-btn.cranking {
+      background: rgba(249, 115, 22, 0.45);
+      border-color: #fb923c;
+      box-shadow: 0 0 14px rgba(249, 115, 22, 0.45);
+      color: #fff;
+    }
+
+    button.danger {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #fecaca;
+    }
+
+    button.warn-btn {
+      background: rgba(245, 158, 11, 0.18);
+      border-color: rgba(245, 158, 11, 0.55);
+      color: #fde68a;
+    }
+
+    .spec-box {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: rgba(15, 22, 35, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 6px;
+    }
+    .spec-row {
+      display: flex;
+      gap: 6px;
+      align-items: flex-end;
+    }
+    .spec-banner {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      line-height: 1.35;
+      color: var(--muted);
+      padding: 4px 7px;
+      border-radius: 5px;
+      background: rgba(11, 14, 20, 0.7);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      word-break: break-word;
+    }
+    .spec-banner.ok {
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.45);
+      background: rgba(34, 197, 94, 0.10);
+    }
+    .spec-banner.err {
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.14);
+    }
+
+    .tab-bar {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      padding: 3px 8px;
+      font-size: 11px;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .scopes-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 10px;
+      padding: 10px;
+    }
+
+    .scope-box {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .scope-title {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .scope-canvas {
+      width: 100%;
+      height: 185px;
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      display: block;
+    }
+
+    .osc-wrap {
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .osc-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .osc-canvas {
+      width: 100%;
+      height: 220px;
+      background: #05080c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      display: block;
+    }
+
+    .osc-ch-legend {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .osc-ch-box {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 6px;
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+
+    .osc-ch-box select {
+      width: 100%;
+      padding: 2px 4px;
+      font-size: 11px;
+    }
+
+    .gauges-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px;
+    }
+
+    .gauge {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .gauge-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .gauge-val {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.1;
+    }
+
+    .gauge-sub {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .bar-track {
+      height: 5px;
+      background: #0b0e14;
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 2px;
+    }
+
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--ok));
+      transition: width 0.05s linear;
+    }
+
+    .p5c-mini-kpis {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      padding: 0 10px 10px 10px;
+      font-family: var(--mono);
+    }
+
+    .mini-kpi {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 7px;
+    }
+
+    .mini-kpi .lbl {
+      font-size: 9px;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .mini-kpi .val {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      margin-top: 2px;
+    }
+
+    .controls-body {
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .ctrl-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field label {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+    }
+
+    .field select {
+      width: 100%;
+      padding: 6px 8px;
+    }
+
+    .slider-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .slider-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+
+    .slider-head span:first-child {
+      color: var(--muted);
+    }
+
+    .slider-head span:last-child {
+      font-family: var(--mono);
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+      height: 20px;
+      margin: 0;
+    }
+
+    .ignition-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .p5c-subbox {
+      border-top: 1px solid var(--border);
+      padding-top: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .subbox-title {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+    }
+
+    .smoke-bar {
+      height: 7px;
+      border-radius: 4px;
+      overflow: hidden;
+      display: flex;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+    }
+
+    .flags-wrap {
+      padding: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .cyl-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+      gap: 6px;
+      padding: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .cyl-cell {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      font-size: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .cyl-cell .cyl-id {
+      color: var(--accent);
+      font-weight: 700;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .cyl-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #334155;
+      margin-left: 3px;
+    }
+
+    .bench-body {
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    table.obd {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+
+    table.obd th, table.obd td {
+      border: 1px solid var(--border);
+      padding: 4px 6px;
+      text-align: left;
+    }
+
+    table.obd th {
+      background: #0d131a;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .ff-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 5px;
+    }
+
+    .ff-cell {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 6px;
+    }
+
+    .ff-cell .lbl {
+      color: var(--muted);
+      font-size: 9px;
+      text-transform: uppercase;
+    }
+
+    .ff-cell .val {
+      font-weight: 700;
+      font-size: 12px;
+      color: #fde68a;
+    }
+
+    .pin-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+      gap: 5px;
+      max-height: 155px;
+      overflow-y: auto;
+    }
+
+    .pin-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 4px;
+      background: #0d131a;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 3px 6px;
+      font-size: 11px;
+    }
+
+    .pin-item.faulted {
+      border-color: var(--danger);
+      background: rgba(239, 68, 68, 0.14);
+    }
+
+    .pin-item select {
+      padding: 2px 4px;
+      font-size: 10px;
+    }
+
+    .sil-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .sil-cell {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sil-cell.faulted {
+      border-color: rgba(239, 68, 68, 0.65);
+      background: rgba(239, 68, 68, 0.12);
+    }
+
+    .sil-lbl {
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .sil-val {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .sil-faults {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .sil-fault-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sil-fault-row .btn-row button {
+      padding: 3px 7px;
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    @media (max-width: 1120px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .viewport-wrap {
+        height: 360px;
+      }
+      .scopes-grid {
+        grid-template-columns: 1fr;
+      }
+      .osc-ch-legend {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .gauges-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .p5c-mini-kpis {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .ctrl-row, .ignition-row {
+        grid-template-columns: 1fr;
+      }
+      .viewport-wrap {
+        height: 300px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="run-dot"></div>
+        <div>
+          <h1>Engine Digital Twin // WASM C99 Diagnostic Bench</h1>
+          <small id="sub-meta">Unified High-Fidelity Closed-Loop Plant (NASA-7 + 1D Euler + Map Turbo + OBD-II)</small>
+        </div>
+      </div>
+      <div class="status-strip">
+        <span class="pill info" id="pill-renderer">3D: Initializing...</span>
+        <span class="pill" id="pill-sync">SYNC: NONE</span>
+        <span class="pill ok" id="pill-mil">MIL: OFF</span>
+        <span class="pill" id="pill-limp">LIMP: OFF</span>
+        <span class="pill" id="pill-dtc">DTC: 0</span>
+        <span class="pill" id="pill-ac">A/C: OFF</span>
+        <span class="pill info" id="pill-pinj">P_inj: 0.0 bar</span>
+        <span class="pill info" id="pill-wiebe">Wiebe: 1T</span>
+        <span class="pill" id="pill-rt">RT: 0.00x</span>
+        <span class="pill" id="pill-time">t = 0.000 s</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="left-col">
+        <div class="card">
+          <div class="card-header">
+            <span>3D Mechanical Twin (Zero-Copy Pose + Live Exhaust/Smoke)</span>
+            <div class="btn-row">
+              <button type="button" data-cam="iso" class="active">3/4 Iso</button>
+              <button type="button" data-cam="front">Front Pulley</button>
+              <button type="button" data-cam="side">Side Cutaway</button>
+              <button type="button" data-cam="rear">Rear 60-2</button>
+              <button type="button" data-cam="top">Top Deck</button>
+              <button type="button" id="btn-cutaway" class="active">Liners: Glass</button>
+            </div>
+          </div>
+          <div class="glb-bar" id="glb-bar">
+            <input type="file" id="glb-file-input" accept=".glb" style="display:none" />
+            <button type="button" id="btn-glb-upload">Load AutoCAD .glb</button>
+            <input type="file" id="glb-registry-input" accept=".json,application/json" style="display:none" />
+            <button type="button" id="btn-glb-registry" title="Load GEOMETRY_REGISTRY_SCHEMA.json">Load Registry .json</button>
+            <select id="sel-glb-demo" title="Built-in Test GLB Assembly">
+              <option value="i4" selected>Test I4 (DOHC)</option>
+              <option value="v6">Test V6 60° (DOHC)</option>
+              <option value="v8">Test V8 90° (DOHC)</option>
+              <option value="i4_option_a">Test I4 Option-A (+X mm)</option>
+              <option value="v6_option_a">Test V6 Option-A (+X mm)</option>
+              <option value="v8_option_a">Test V8 Option-A (+X mm)</option>
+              <option value="boxer4_option_a">Test Boxer4 Option-A (+X mm)</option>
+            </select>
+            <button type="button" id="btn-glb-demo">Load Test</button>
+            <button type="button" id="btn-glb-mapper" disabled>Node Mapper</button>
+            <button type="button" id="btn-glb-clear" disabled>Unload</button>
+            <select id="sel-glb-coord" title="CAD Coordinate System">
+              <option value="AUTOCAD_ZUP_MM_CRANK_Y" selected>AutoCAD Z-up mm (Crank Y)</option>
+              <option value="AUTOCAD_ZUP_MM_CRANK_X">AutoCAD Z-up mm (Crank X)</option>
+              <option value="FACTORY_OPTION_A_X_AXIAL">Factory Option-A (+X Axial mm)</option>
+              <option value="ENGINE_NATIVE">Engine Native (Y-up m)</option>
+            </select>
+            <select id="sel-glb-mode" title="3D Render Layer">
+              <option value="procedural" selected>Procedural</option>
+              <option value="hybrid">Hybrid (GLB + Proc)</option>
+              <option value="glb">GLB Only</option>
+            </select>
+            <select id="sel-glb-wave" title="1D Euler Runner Pressure Wave Overlay">
+              <option value="emissive" selected>1D Wave: Glow</option>
+              <option value="xray">1D Wave: X-Ray</option>
+              <option value="off">1D Wave: Off</option>
+            </select>
+            <span class="glb-status" id="hud-glb-status">GLB: Procedural Only</span>
+          </div>
+          <div class="glb-mapper-panel" id="glb-mapper-panel" hidden></div>
+          <!-- M8 Telemetry Recorder & Deterministic Replay Bar (opt-in observer) -->
+          <div id="m8-replay-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-top:1px solid var(--border);background:var(--panel-alt);font-family:var(--mono);font-size:11px;">
+            <span style="color:var(--muted);font-weight:700;">M8 REC/REPLAY</span>
+            <button type="button" id="btn-m8-rec" title="Start/Stop deterministic command-log & telemetry recording">Rec</button>
+            <button type="button" id="btn-m8-csv" disabled title="Export recorded telemetry CSV">CSV</button>
+            <button type="button" id="btn-m8-export" disabled title="Export deterministic .hmreplay.json">.hmreplay</button>
+            <button type="button" id="btn-m8-load" title="Load .hmreplay.json for deterministic verification">Load</button>
+            <input type="file" id="m8-replay-file" accept=".json,.hmreplay.json" hidden />
+            <button type="button" id="btn-m8-play" disabled title="Play/Pause deterministic replay">Play</button>
+            <button type="button" id="btn-m8-verify" disabled title="Re-verify full replay SHA-256 checkpoints">Verify</button>
+            <input type="range" id="m8-scrub-range" min="0" max="1000" value="0" disabled style="width:96px;accent-color:#38bdf8;" title="Deterministic replay time scrub" />
+            <select id="sel-m8-div1d" title="1D Euler Gas-Dynamics Clock Divider" style="background:var(--panel);color:inherit;border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-family:var(--mono);font-size:11px;">
+              <option value="1">1D: 50us (div1)</option>
+              <option value="2" selected>1D: 100us (div2)</option>
+              <option value="4">1D: 200us (div4)</option>
+            </select>
+            <span id="m8-hash-badge" style="padding:2px 6px;border-radius:4px;border:1px solid var(--border);color:var(--muted);">IDLE</span>
+          </div>
+
+          <div class="viewport-wrap" id="viewport-wrap">
+            <canvas id="viewport-canvas"></canvas>
+            <div class="viewport-hud">
+              <span class="hud-tag" id="hud-layout">I4 · 4 CYL · PHASE 5C SI</span>
+              <span class="hud-tag" id="hud-crank">θ = 0.0°</span>
+              <span class="hud-tag" id="hud-p5c-live">Exh: 298 K · τ: 0.0 N·m · Smoke: 0.0%</span>
+              <span class="hud-tag">Drag: Orbit · Pinch/Scroll: Zoom</span>
+            </div>
+          </div>
+          <div class="cyl-strip" id="cyl-strip"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="btn-row">
+              <span>Live Diagnostic Scopes</span>
+              <div class="tab-bar">
+                <button type="button" class="tab-btn active" data-scope-tab="strip">Strip &amp; p-V (4 kHz)</button>
+                <button type="button" class="tab-btn" data-scope-tab="osc20k">20 kHz 4-Ch Scope</button>
+              </div>
+            </div>
+            <span style="font-family:var(--mono);font-size:11px;" id="scope-meta">4 kHz Ring (1024) + 20 kHz 8-Ch (2048)</span>
+          </div>
+
+          <div id="scope-panel-strip">
+            <div class="scopes-grid">
+              <div class="scope-box">
+                <div class="scope-title">
+                  <span>Strip Chart (P_cyl, MAP, Exh [bar])</span>
+                  <span id="strip-legend" style="color:#fb923c;">Cyl1 · MAP · Exh</span>
+                </div>
+                <canvas class="scope-canvas" id="strip-canvas"></canvas>
+              </div>
+              <div class="scope-box">
+                <div class="scope-title">
+                  <span>Live p-V Loop (Cyl 1)</span>
+                  <span id="pv-legend" style="color:#38bdf8;">P [bar] vs V/Vd</span>
+                </div>
+                <canvas class="scope-canvas" id="pv-canvas"></canvas>
+              </div>
+            </div>
+            <div id="runner-bar" style="display:none;padding:7px 12px;border-top:1px solid var(--border);background:var(--panel-alt);font-family:var(--mono);font-size:11px;flex-wrap:wrap;justify-content:space-between;gap:8px;color:var(--muted);">
+              <span>1D Euler Runners (Cyl 1): <strong id="runner-in-val" style="color:#38bdf8;">IN 1.013 bar</strong> · <strong id="runner-ex-val" style="color:#fb923c;">EX 1.050 bar</strong></span>
+              <span id="runner-wave-val" style="color:#a855f7;">Wave ΔP: IN 0.0 kPa · EX 0.0 kPa</span>
+            </div>
+          </div>
+
+          <div id="scope-panel-osc20k" class="osc-wrap" style="display:none;">
+            <div class="osc-toolbar">
+              <div class="btn-row">
+                <button type="button" id="btn-osc-hold">RUN</button>
+                <select id="sel-osc-timebase">
+                  <option value="200">10 ms (1 ms/div)</option>
+                  <option value="400">20 ms (2 ms/div)</option>
+                  <option value="1000" selected>50 ms (5 ms/div)</option>
+                  <option value="2000">100 ms (10 ms/div)</option>
+                </select>
+                <select id="sel-osc-trig-ch">
+                  <option value="0">Trig: CKP</option>
+                  <option value="1">Trig: CMP</option>
+                  <option value="2" selected>Trig: IGN1</option>
+                  <option value="3">Trig: INJ1</option>
+                  <option value="4">Trig: P_cyl1</option>
+                </select>
+                <label style="color:var(--muted);display:inline-flex;align-items:center;gap:4px;">
+                  Lvl <input id="inp-osc-trig-lvl" type="number" step="0.5" value="2.0" style="width:56px;padding:3px 5px;" />
+                </label>
+              </div>
+              <span id="osc-mode-note" style="color:var(--muted);">50 µs Triggered Capture</span>
+            </div>
+            <canvas class="osc-canvas" id="osc-canvas"></canvas>
+            <div class="osc-ch-legend" id="osc-ch-legend"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="right-col">
+        <div class="card">
+          <div class="card-header">
+            <span>Dyno &amp; ECU Controls</span>
+            <div class="btn-row">
+              <button type="button" id="btn-pause">Pause</button>
+              <button type="button" id="btn-step" title="Single deterministic step when paused">Step</button>
+              <button type="button" id="btn-reset" class="danger">Reset</button>
+            </div>
+          </div>
+          <div class="controls-body">
+            <div class="spec-box">
+              <div class="spec-row">
+                <div class="field" style="flex:1 1 auto;">
+                  <label for="sel-spec-profile">Engine Spec Profile (JSON &rarr; C99 POD)</label>
+                  <select id="sel-spec-profile">
+                    <option value="__builtin__" selected>Built-in Preset (Layout/Fuel below)</option>
+                    <option value="i4_20l_si_turbo.json">2.0L I4 DOHC SI Turbocharged (16V)</option>
+                    <option value="i4_20l_ci_crdi.json">2.0L I4 DOHC CRDI Diesel (16V)</option>
+                    <option value="v6_30l_si_na.json">3.0L 60&deg; V6 DOHC SI NA (24V)</option>
+                    <option value="single_05l_si.json">0.5L 1-Cyl SOHC SI NA (4V)</option>
+                  </select>
+                </div>
+                <div class="field" style="flex:0 0 auto;">
+                  <button type="button" id="btn-upload-spec" title="Load &amp; validate local ENGINE_SPEC_SCHEMA JSON file">Load .json</button>
+                  <input type="file" id="inp-spec-file" accept=".json,application/json" style="display:none;" />
+                </div>
+              </div>
+              <div id="spec-status-banner" class="spec-banner">Active: Built-in preset</div>
+            </div>
+
+            <div class="ctrl-row">
+              <div class="field">
+                <label for="sel-layout">Engine Layout</label>
+                <select id="sel-layout">
+                  <option value="0">1CYL — Single Cylinder</option>
+                  <option value="1">I2 — Inline 2 (360°)</option>
+                  <option value="2">V2 — 90° V-Twin</option>
+                  <option value="3">I3 — Inline 3</option>
+                  <option value="4" selected>I4 — Inline 4</option>
+                  <option value="5">V4 — 90° V4</option>
+                  <option value="6">I5 — Inline 5</option>
+                  <option value="7">I6 — Inline 6</option>
+                  <option value="8">V6 — 60° V6</option>
+                  <option value="9">V8 — 90° Crossplane V8</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="sel-fuel">Fuel System</label>
+                <select id="sel-fuel">
+                  <option value="0" selected>SI MPI (PFI)</option>
+                  <option value="2">SI GDI</option>
+                  <option value="1">CI CRDI (Diesel)</option>
+                  <option value="3">CI VE Rotary</option>
+                  <option value="4">CI Inline Pump</option>
+                  <option value="5">CI PDE / EUI</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="sel-physics">Physics / Bench Mode</label>
+              <select id="sel-physics">
+                <option value="unified-1d" data-enable-1d-euler="1" selected>Unified High-Fidelity: 1D Euler + NASA-7 + Turbo Map (Full)</option>
+                <option value="unified-0d" data-enable-1d-euler="0">Unified Closed-Loop: 0D Fast (NASA-7 + Turbo Map)</option>
+              </select>
+            </div>
+
+            <div class="ignition-row">
+              <button type="button" id="btn-ecu" class="primary">ECU / Ignition: ON</button>
+              <button type="button" id="btn-starter" class="starter-btn">Starter (Hold / Tap)</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:var(--muted);">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="chk-starter-latch" />
+                Latch Starter Toggle
+              </label>
+              <button type="button" id="btn-autostart">Auto-Crank Start</button>
+            </div>
+
+            <div class="slider-wrap">
+              <div class="slider-head">
+                <span>Throttle Pedal (APP)</span>
+                <span id="val-pedal">0 %</span>
+              </div>
+              <input type="range" id="sld-pedal" min="0" max="100" step="1" value="0" />
+              <div id="dbw-diag" style="font-size:11px;color:var(--muted);margin-top:4px;">APP 0% → ETC tgt 0% → TPS 0%</div>
+            </div>
+
+            <div class="slider-wrap">
+              <div class="slider-head">
+                <span>Dyno Brake Load</span>
+                <span id="val-brake">0 N·m</span>
+              </div>
+              <input type="range" id="sld-brake" min="0" max="250" step="1" value="0" />
+            </div>
+
+            <div class="slider-wrap" id="wrap-boost-slider" style="display:none" aria-hidden="true">
+              <div class="slider-head">
+                <span>Boost Target</span>
+                <span id="val-boost">1.60 bar</span>
+              </div>
+              <input type="range" id="sld-boost" min="1.00" max="2.60" step="0.02" value="1.60" />
+            </div>
+
+            <!-- Phase 5C Controls (A/C Clutch, SI/CI Switch, Smoke Fault Presets (physical faults only)) -->
+            <div id="p5c-ctrl-section" class="p5c-subbox">
+              <div class="subbox-title">
+                <span>Phase 5C Plant &amp; Smoke Fault Presets</span>
+                <span id="p5c-smoke-readout">Opacity 0.0%</span>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-p5c-si" class="active">SI Gasoline</button>
+                <button type="button" id="btn-p5c-ci">CI Diesel (CRDI)</button>
+                <button type="button" id="btn-p5c-ac">A/C Clutch: OFF</button>
+                <button type="button" id="btn-p5c-bal">Balancer: ON</button>
+              </div>
+              <div class="btn-row" id="smoke-fault-row">
+                <button type="button" data-smoke-fault="0" class="active">Normal</button>
+                <button type="button" data-smoke-fault="1">Air Starved + DPF Removed (Black)</button>
+                <button type="button" data-smoke-fault="2">Ring Wear + Turbo Seal (Blue)</button>
+                <button type="button" data-smoke-fault="3">Head Gasket Leak (White)</button>
+              </div>
+              <div class="smoke-bar" title="Black Soot / Blue Oil / White Steam Composition">
+                <div id="smoke-bar-blk" style="background:#52525b;width:0%;"></div>
+                <div id="smoke-bar-blu" style="background:#38bdf8;width:0%;"></div>
+                <div id="smoke-bar-wht" style="background:#f8fafc;width:0%;"></div>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--border);padding-top:9px;display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <span style="font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--muted);">Exhaust Audio (4 kHz Tap)</span>
+                <button type="button" id="btn-audio">Audio: OFF</button>
+              </div>
+              <div class="ctrl-row" style="align-items:end;">
+                <div class="field">
+                  <label for="sel-muffler">Muffler Preset</label>
+                  <select id="sel-muffler">
+                    <option value="0">Straight Pipe</option>
+                    <option value="1" selected>Sport</option>
+                    <option value="2">Street</option>
+                  </select>
+                </div>
+                <div class="slider-wrap">
+                  <div class="slider-head">
+                    <span>Volume</span>
+                    <span id="val-volume">65 %</span>
+                  </div>
+                  <input type="range" id="sld-volume" min="0" max="100" step="1" value="65" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span>Live Telemetry &amp; Dyno Gauges</span>
+            <span id="gauge-mode-tag" style="font-family:var(--mono);font-size:11px;">PHASE 5C SI</span>
+          </div>
+          <div class="gauges-grid">
+            <div class="gauge">
+              <span class="gauge-label">Engine Speed</span>
+              <span class="gauge-val" id="g-rpm">0</span>
+              <span class="gauge-sub" id="g-omega">0.0 rad/s</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-rpm"></div></div>
+            </div>
+            <div class="gauge">
+              <span class="gauge-label">Manifold MAP</span>
+              <span class="gauge-val" id="g-map">1.013</span>
+              <span class="gauge-sub" id="g-map-kpa">101.3 kPa</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-map"></div></div>
+            </div>
+            <div class="gauge">
+              <span class="gauge-label">Turbo Speed</span>
+              <span class="gauge-val" id="g-turbo">0</span>
+              <span class="gauge-sub" id="g-turbo-sub">RPM</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-turbo"></div></div>
+            </div>
+            <div class="gauge">
+              <span class="gauge-label" id="lbl-tps">Throttle (TPS)</span>
+              <span class="gauge-val" id="g-tps">7.0%</span>
+              <span class="gauge-sub" id="g-etc">ETC Servo</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-tps"></div></div>
+            </div>
+            <div class="gauge">
+              <span class="gauge-label">Crankpin Force</span>
+              <span class="gauge-val" id="g-fpin">0.00</span>
+              <span class="gauge-sub" id="g-fpin-pk">kN (Peak 0.00 kN)</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-fpin"></div></div>
+            </div>
+            <div class="gauge">
+              <span class="gauge-label">Cyl 1 Peak P</span>
+              <span class="gauge-val" id="g-pcyl">1.01</span>
+              <span class="gauge-sub" id="g-inj">Inj 0.00 ms</span>
+              <div class="bar-track"><div class="bar-fill" id="bar-pcyl"></div></div>
+            </div>
+          </div>
+          <div class="p5c-mini-kpis" id="p5c-extra-kpis">
+            <div class="mini-kpi">
+              <div class="lbl">Lambda / STFT</div>
+              <div class="val" id="k-p5c-lam">1.00 / +0%</div>
+            </div>
+            <div class="mini-kpi">
+              <div class="lbl">Rail / Oil</div>
+              <div class="val" id="k-p5c-press">0.0 / 0.0 b</div>
+            </div>
+            <div class="mini-kpi">
+              <div class="lbl">CLT / Exh</div>
+              <div class="val" id="k-p5c-temp">85 / 25 °C</div>
+            </div>
+            <div class="mini-kpi">
+              <div class="lbl">VBATT / GND</div>
+              <div class="val" id="k-p5c-volt">12.6V / 0mV</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Unified Tabbed & Collapsible Phase 5C Diagnostic Bench -->
+        <div class="card" id="p5c-diag-card">
+          <div class="card-header">
+            <div class="btn-row">
+              <span>Phase 5C Diagnostics</span>
+              <div class="tab-bar">
+                <button type="button" class="tab-btn active" data-diag-tab="obd">OBD-II Scanner</button>
+                <button type="button" class="tab-btn" data-diag-tab="faults">Harness &amp; Faults</button>
+                <button type="button" class="tab-btn" data-diag-tab="sil">SIL Bus</button>
+              </div>
+            </div>
+            <button type="button" id="btn-p5c-collapse" class="tab-btn">Collapse</button>
+          </div>
+
+          <div id="p5c-diag-body" class="bench-body">
+            <!-- Tab 1: OBD-II Scanner -->
+            <div id="diag-tab-obd" style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                <div class="btn-row">
+                  <span class="pill ok" id="obd-mil-pill">MIL: OFF</span>
+                  <span class="pill" id="obd-limp-pill">LIMP: OFF</span>
+                  <span class="pill" id="obd-dtc-pill">DTC: 0</span>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btn-read-dtc" class="primary">Read DTCs</button>
+                  <button type="button" id="btn-clear-dtc" class="danger">Clear DTCs</button>
+                </div>
+              </div>
+              <table class="obd">
+                <thead>
+                  <tr><th>P-Code</th><th>Status</th><th>Cnt</th><th>SAE J2012 Description</th></tr>
+                </thead>
+                <tbody id="obd-tbody">
+                  <tr><td colspan="4" style="color:var(--ok);">No DTCs Stored (System Ready)</td></tr>
+                </tbody>
+              </table>
+              <div style="color:var(--muted);font-size:10px;display:flex;justify-content:space-between;">
+                <span>Freeze-Frame (Mode $02 — First Confirmed DTC)</span>
+                <span id="ff-trigger" style="color:#fde68a;font-weight:700;">—</span>
+              </div>
+              <div class="ff-grid">
+                <div class="ff-cell"><div class="lbl">FF RPM</div><div class="val" id="ff-rpm">—</div></div>
+                <div class="ff-cell"><div class="lbl">FF MAP</div><div class="val" id="ff-map">—</div></div>
+                <div class="ff-cell"><div class="lbl">FF CLT</div><div class="val" id="ff-clt">—</div></div>
+                <div class="ff-cell"><div class="lbl">FF VBATT</div><div class="val" id="ff-vbat">—</div></div>
+                <div class="ff-cell"><div class="lbl">FF Lambda</div><div class="val" id="ff-lam">—</div></div>
+                <div class="ff-cell"><div class="lbl">FF Time</div><div class="val" id="ff-time">—</div></div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Harness & Engine Faults -->
+            <div id="diag-tab-faults" style="display:none;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                <span style="color:var(--muted);">Wire &amp; Harness Pin Faults</span>
+                <div class="btn-row">
+                  <button type="button" id="btn-gnd-corr">GND Strap: OK</button>
+                  <button type="button" id="btn-swap-tps">Swap TPS1↔TPS2</button>
+                  <button type="button" id="btn-clear-all-faults" class="warn-btn">Clear All Faults</button>
+                </div>
+              </div>
+              <div style="color:var(--muted);font-size:10px;">Sensor Pins (Engine → ECU)</div>
+              <div class="pin-grid" id="p5c-sens-grid"></div>
+              <div style="color:var(--muted);font-size:10px;">Actuator Pins (ECU → Engine)</div>
+              <div class="pin-grid" id="p5c-act-grid"></div>
+              <div style="border-top:1px solid var(--border);padding-top:7px;display:flex;flex-direction:column;gap:6px;">
+                <span style="color:var(--muted);font-size:10px;">Engine Mechanical / Fluid Fault Injection</span>
+                <div class="btn-row">
+                  <select id="sel-eng-fault" style="flex:1;min-width:160px;"></select>
+                  <input id="inp-eng-fault-val" type="number" step="0.1" value="1.0" style="width:68px;" />
+                  <button type="button" id="btn-apply-eng-fault" class="danger">Apply</button>
+                  <button type="button" id="btn-zero-eng-fault">Zero</button>
+                </div>
+                <div id="active-fault-log" style="color:var(--warn);font-size:10px;min-height:14px;">No active engine faults injected.</div>
+              </div>
+            </div>
+
+            <!-- Tab 3: SIL Sensor Bus (Physical Sockets) -->
+            <div id="diag-tab-sil" style="display:none;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;color:var(--muted);font-size:10px;">
+                <span>SIL Sensor Bus (Physical Sockets / Harness View)</span>
+                <span id="sil-part-count">0 parts</span>
+              </div>
+              <div class="sil-strip">
+                <div class="sil-cell" id="sil-cell-ckp">
+                  <span class="sil-lbl">CKP Vpk</span>
+                  <span class="sil-val" id="sil-ckp-v">0.00 V</span>
+                </div>
+                <div class="sil-cell" id="sil-cell-cmp">
+                  <span class="sil-lbl">CMP V</span>
+                  <span class="sil-val" id="sil-cmp-v">0.10 V</span>
+                </div>
+                <div class="sil-cell" id="sil-cell-map">
+                  <span class="sil-lbl">MAP V</span>
+                  <span class="sil-val" id="sil-map-v">1.76 V</span>
+                </div>
+                <div class="sil-cell" id="sil-cell-clt">
+                  <span class="sil-lbl">CLT V</span>
+                  <span class="sil-val" id="sil-clt-v">0.61 V</span>
+                </div>
+                <div class="sil-cell" id="sil-cell-rail">
+                  <span class="sil-lbl">Rail V</span>
+                  <span class="sil-val" id="sil-rail-v">0.50 V</span>
+                </div>
+                <div class="sil-cell" id="sil-cell-o2">
+                  <span class="sil-lbl">O2 V</span>
+                  <span class="sil-val" id="sil-o2-v">2.50 V</span>
+                </div>
+              </div>
+              <div class="sil-faults" id="legacy-sil-faults" style="display:none" aria-hidden="true">
+                <div class="sil-fault-row">
+                  <span style="color:var(--muted);">Quick MAP Socket Fault</span>
+                  <div class="btn-row">
+                    <button type="button" data-fault-sensor="map" data-fault="0" class="active">OK</button>
+                    <button type="button" data-fault-sensor="map" data-fault="1">OPEN</button>
+                    <button type="button" data-fault-sensor="map" data-fault="2">GND</button>
+                    <button type="button" data-fault-sensor="map" data-fault="4">+12V</button>
+                  </div>
+                </div>
+                <div class="sil-fault-row">
+                  <span style="color:var(--muted);">Quick CKP Socket Fault</span>
+                  <div class="btn-row">
+                    <button type="button" data-fault-sensor="ckp" data-fault="0" class="active">OK</button>
+                    <button type="button" data-fault-sensor="ckp" data-fault="1">OPEN</button>
+                    <button type="button" data-fault-sensor="ckp" data-fault="2">GND</button>
+                    <button type="button" data-fault-sensor="ckp" data-fault="4">+12V</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span>ECU Diagnostics &amp; Warning Flags</span>
+            <span id="flags-hex" style="font-family:var(--mono);font-size:11px;">0x00000000</span>
+          </div>
+          <div class="flags-wrap" id="flags-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
