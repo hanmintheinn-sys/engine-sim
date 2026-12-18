@@ -299,7 +299,9 @@ const state = {
     traceRingCap: 1024,
     layoutId: 4,
     fuelMode: 0,
-    physicsMode: 2, // 2 = Phase 5C default, 0 = Fast MVEM, 1 = 0D+1D Euler
+    physicsMode: 2, // SimClosedLoop only; legacy SimState modes are not selectable in the UI
+    enable1dEuler: 1, // 1 = Unified Full (1D Euler), 0 = Unified 0D Fast
+    backendLabel: '', // 'WASM' | 'Native WS', set at boot for #sub-meta
     clEngType: 0,   // 0 = SI Gasoline, 1 = CI Diesel
     nCyl: 4,
     activeProfile: null,
@@ -356,6 +358,25 @@ const state = {
 
 function isPhase5C() {
     return state.physicsMode === 2;
+}
+
+/* #sel-physics only toggles enable_1d_euler inside SimClosedLoop;
+ * it never selects a legacy SimState physics mode. */
+function syncEnable1dEulerFromSelector() {
+    const opt = ui.selPhysics && ui.selPhysics.selectedOptions
+        ? ui.selPhysics.selectedOptions[0]
+        : null;
+    state.enable1dEuler = (opt && opt.dataset.enable1dEuler === '0') ? 0 : 1;
+    state.physicsMode = 2;
+}
+
+/* Same call on both backends: WASM export wasm_cl_set_1d_euler, and
+ * web/ws_bridge.js maps _wasm_cl_set_1d_euler to native WS CMD 5
+ * (CMD_CL_SET_1D_EULER -> wasm_cl_set_1d_euler in native_ws_server.c). */
+function applyEnable1dEulerToPlant() {
+    if (state.wasm && typeof state.wasm._wasm_cl_set_1d_euler === 'function') {
+        state.wasm._wasm_cl_set_1d_euler(state.enable1dEuler ? 1 : 0);
+    }
 }
 
 function isDieselActive() {
@@ -2396,17 +2417,19 @@ function buildPhase5CPinGrids() {
 
 function syncPhase5CControlButtonsUI() {
     const p5c = isPhase5C();
-    if (ui.p5cCtrlSection) ui.p5cCtrlSection.style.display = p5c ? 'flex' : 'none';
-    if (ui.p5cExtraKpis) ui.p5cExtraKpis.style.display = p5c ? 'grid' : 'none';
-    if (ui.wrapBoostSlider) ui.wrapBoostSlider.style.display = p5c ? 'none' : 'flex';
-    if (ui.legacySilFaults) ui.legacySilFaults.style.display = p5c ? 'none' : 'flex';
+    if (ui.p5cCtrlSection) ui.p5cCtrlSection.style.display = 'flex';
+    if (ui.p5cExtraKpis) ui.p5cExtraKpis.style.display = 'grid';
+    /* Legacy-only controls stay in the DOM (refs/listeners intact) but hidden. */
+    if (ui.wrapBoostSlider) ui.wrapBoostSlider.style.display = 'none';
+    if (ui.legacySilFaults) ui.legacySilFaults.style.display = 'none';
     if (ui.subMeta) {
-        ui.subMeta.textContent = p5c
-            ? 'Zero-Copy Float64Array · Phase 5C Closed-Loop (50 µs) · Offline'
-            : 'Zero-Copy Float64Array · Fixed RK4 dt = 0.00025 s · Offline';
+        const plant = state.enable1dEuler
+            ? 'Unified High-Fidelity Closed-Loop Plant (NASA-7 + 1D Euler + Map Turbo + OBD-II)'
+            : 'Unified Closed-Loop Plant (NASA-7 + 0D Fast + Map Turbo + OBD-II)';
+        ui.subMeta.textContent = state.backendLabel ? `${state.backendLabel} · ${plant}` : plant;
     }
     if (ui.oscModeNote) {
-        ui.oscModeNote.textContent = p5c ? '50 µs Triggered Capture (Live)' : 'Switch to Phase 5C mode for 20 kHz capture';
+        ui.oscModeNote.textContent = '50 µs Triggered Capture (Live)';
     }
     if (ui.btnP5cSi && ui.btnP5cCi) {
         ui.btnP5cSi.classList.toggle('active', state.clEngType === 0);
@@ -2533,26 +2556,24 @@ function rebuildCylinderCards() {
 }
 
 function syncPhysicsModeUI() {
-    const p5c = isPhase5C();
-    const is0D1D = !p5c && state.physicsMode === 1;
-    const physLabel = p5c ? 'Phase 5C Closed-Loop' : (is0D1D ? '0D+1D Euler' : 'Fast MVEM');
-    const fuelLabel = p5c
-        ? (state.clEngType === 1 ? 'CI Diesel CRDI' : 'SI Gasoline')
-        : (FUEL_NAMES[state.fuelMode] || 'SI MPI (PFI)');
+    const wave1d = state.enable1dEuler === 1;
+    const physLabel = wave1d
+        ? 'Unified High-Fidelity (1D Euler)'
+        : 'Unified Closed-Loop (0D Fast)';
+    const fuelLabel = state.clEngType === 1 ? 'CI Diesel CRDI' : 'SI Gasoline';
     const profPrefix = state.activeProfile ? `[${state.activeProfile.engineId}] · ` : '';
     ui.hudLayout.textContent = `${profPrefix}${LAYOUT_NAMES[state.layoutId] || state.layoutId} · ${state.nCyl} CYL · ${fuelLabel} · ${physLabel}`;
-    ui.gaugeModeTag.textContent = p5c
-        ? `PHASE 5C · ${state.clEngType === 1 ? 'CI CRDI' : 'SI'}`
-        : `${fuelLabel.toUpperCase()} · ${is0D1D ? 'NASA-7/1D' : 'MVEM'}`;
+    ui.gaugeModeTag.textContent =
+        `${wave1d ? 'UNIFIED 1D' : 'UNIFIED 0D'} · ${state.clEngType === 1 ? 'CI CRDI' : 'SI'}`;
     if (ui.pvLegend) {
-        ui.pvLegend.textContent = is0D1D ? 'NASA-7 P [bar] vs V/Vd' : 'P [bar] vs V/Vd';
+        ui.pvLegend.textContent = 'NASA-7 P [bar] vs V/Vd';
     }
     if (ui.runnerBar) {
-        ui.runnerBar.style.display = is0D1D ? 'flex' : 'none';
+        ui.runnerBar.style.display = wave1d ? 'flex' : 'none';
     }
     for (let k = 0; k < state.nCyl; k++) {
         const rEl = document.getElementById(`cyl-run-${k}`);
-        if (rEl) rEl.style.display = (is0D1D || p5c) ? 'block' : 'none';
+        if (rEl) rEl.style.display = 'block';
     }
     syncPhase5CControlButtonsUI();
 }
@@ -2601,7 +2622,8 @@ async function applyEngineSpecFromJsonText(rawText, sourceLabel = 'JSON spec') {
     }
 
     state.physicsMode = 2;
-    if (ui.selPhysics) ui.selPhysics.value = '2';
+    if (ui.selPhysics) ui.selPhysics.value = state.enable1dEuler ? 'unified-1d' : 'unified-0d';
+    applyEnable1dEulerToPlant();
     state.activeProfile = { ...res.summary, sha256Hex: res.sha256Hex };
     state.layoutId = res.summary.layoutInt;
     state.clEngType = res.summary.isDiesel;
@@ -2693,17 +2715,13 @@ function initEngine(layoutId, fuelMode, triggerAutoCrank = true) {
     state.activeEngFaults.clear();
     if (ui.activeFaultLog) ui.activeFaultLog.textContent = 'No active engine faults injected.';
 
-    let rc = 0;
-    if (isPhase5C()) {
-        rc = state.wasm._wasm_cl_init(layoutId, state.clEngType, 358.15, 99);
-        if (rc === 0) {
-            state.wasm._wasm_cl_scope_reset();
-        }
-    } else {
-        rc = state.wasm._wasm_sim_init(layoutId, fuelMode, 99);
-        if (rc === 0 && state.physicsMode !== 0) {
-            state.wasm._wasm_sim_set_physics_mode(state.physicsMode);
-        }
+    state.physicsMode = 2;
+    const rc = state.wasm._wasm_cl_init(layoutId, state.clEngType, 358.15, 99);
+    if (rc === 0) {
+        /* _wasm_cl_init defaults enable_1d_euler=1; restore the UI selection
+         * (matters for Unified 0D Fast across layout/fuel/reset). */
+        applyEnable1dEulerToPlant();
+        state.wasm._wasm_cl_scope_reset();
     }
     if (rc !== 0) {
         console.error('Engine init failed with code:', rc);
@@ -2896,7 +2914,7 @@ function updateTelemetryUI(executedSteps) {
     const injMs = wasm._wasm_get_inj_pulse_s() * 1e3;
     const pInjBar = wasm._wasm_get_p_inj_pa() / 1e5;
     const wiebeTerms = wasm._wasm_get_wiebe_terms();
-    const is0D1D = !p5c && wasm._wasm_get_physics_mode() === 1;
+    const wave1d = state.enable1dEuler === 1;
 
     const redlineRpm = FUEL_REDLINES[state.fuelMode] || 6800;
 
@@ -2922,7 +2940,7 @@ function updateTelemetryUI(executedSteps) {
             if (p5c) {
                 rEl.style.display = 'block';
                 rEl.textContent = `T ${wasm._wasm_cl_get_cyl_t_k(k).toFixed(0)} K`;
-            } else if (is0D1D) {
+            } else if (wave1d) {
                 const pinBar = wasm._wasm_get_runner_in_p(k) / 1e5;
                 const pexBar = wasm._wasm_get_runner_ex_p(k) / 1e5;
                 rEl.style.display = 'block';
@@ -2933,7 +2951,7 @@ function updateTelemetryUI(executedSteps) {
         }
     }
 
-    if (is0D1D && ui.runnerInVal && ui.runnerExVal && ui.runnerWaveVal) {
+    if (wave1d && ui.runnerInVal && ui.runnerExVal && ui.runnerWaveVal) {
         const pIn0 = wasm._wasm_get_runner_in_p(0);
         const pEx0 = wasm._wasm_get_runner_ex_p(0);
         state.runnerHistIn.push(pIn0);
@@ -3144,21 +3162,18 @@ function bindUIEvents() {
     }
 
     ui.selPhysics.addEventListener('change', () => {
-        const prevMode = state.physicsMode;
-        const nextMode = Number(ui.selPhysics.value);
-        state.physicsMode = nextMode;
+        /* Unified plant only: toggle enable_1d_euler live in SimClosedLoop
+         * (sim_cl_set_1d_euler re-inits runners / seeds port pressures, so
+         * no engine re-init or auto-crank). Works for WASM and Native WS
+         * via _wasm_cl_set_1d_euler (see applyEnable1dEulerToPlant). */
+        syncEnable1dEulerFromSelector();
         state.runnerHistIn = [];
         state.runnerHistEx = [];
         state.peakCylBar = 1.01;
-
-        if ((prevMode === 2) !== (nextMode === 2)) {
-            initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
-        } else if (state.wasm) {
-            state.wasm._wasm_sim_set_physics_mode(state.physicsMode);
-            syncPhysicsModeUI();
-            update3DSceneFromPose(0.016);
-            updateTelemetryUI(0);
-        }
+        applyEnable1dEulerToPlant();
+        syncPhysicsModeUI();
+        update3DSceneFromPose(0.016);
+        updateTelemetryUI(0);
     });
 
     if (ui.btnP5cSi) {
@@ -3595,12 +3610,8 @@ async function boot() {
     if (!loadedNative) {
         state.wasm = await createEngineCore();
     }
-    if (ui.subMeta) {
-        ui.subMeta.textContent = loadedNative
-            ? 'NATIVE ARM64 C99 0D+1D (Binary WS) · 60 FPS WebGL · Offline'
-            : 'WASM Float64Array · Fixed RK4/50µs · Offline';
-    }
-    state.physicsMode = Number(ui.selPhysics.value);
+    state.backendLabel = loadedNative ? 'Native WS' : 'WASM';
+    syncEnable1dEulerFromSelector();
     initEngine(Number(ui.selLayout.value), Number(ui.selFuel.value), true);
     requestAnimationFrame(tick);
 }

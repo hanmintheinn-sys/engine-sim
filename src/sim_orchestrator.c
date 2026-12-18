@@ -2143,7 +2143,7 @@ static void cl_step_1d_runners(SimClosedLoop *cl, double dt_1d)
     const SimClSocketBus *cur = &cl->sock_cur;
     SimClSocketBus *nxt       = &cl->sock_next;
     const int n_cyl           = cl->crank_cfg.n_cyl;
-    const double alpha_port   = dt_1d / (dt_1d + 4.0e-4);
+    const double alpha_port   = 1.0; /* M9-B: direct 1D runner cell -> 0D port coupling */
     double p_man_pa    = core_clamp(cur->intake_out.p_man_pa, 12000.0, 400000.0);
     double T_man_K     = core_clamp(cur->env_out.T_amb_K +
                                     cl->intercooler_bypass * core_max(cur->exh_out.T_comp_out_K - cur->env_out.T_amb_K, 0.0),
@@ -2775,7 +2775,10 @@ static void cl_settle_initial_bus(SimClosedLoop *cl, double T0)
         core_intake_step(&cl->intake, &in_ia, 0.001);
         cl->sock_next.intake_out = cl->intake.out;
     }
-    cl->exh.out.p_boost_pa   = cl->env.out.p_amb_pa;
+    cl->exh.p_boost_pa       = cl->env.out.p_amb_pa;
+    cl->exh.m_boost_kg       = cl->exh.p_boost_pa * cl->exh.cfg.V_boost_m3
+                             / (287.058 * cl->env.out.T_amb_K);
+    cl->exh.out.p_boost_pa   = cl->exh.p_boost_pa;
     cl->exh.out.T_comp_out_K = cl->env.out.T_amb_K;
     cl->exh.out.p_exh_man_pa = cl->env.out.p_amb_pa;
     cl->exh.out.v_o2_wb_V    = 1.90;
@@ -3107,6 +3110,8 @@ int sim_cl_apply_profile_ex(SimClosedLoop *cl, const EngineProfilePOD *pod, uint
 
     core_exh_init_default(&cl->exh);
     cl->exh.cfg.exh_vol_m3      = pod->exhaust_plenum_vol_m3;
+    /* [ASSUMED: charge pipe + intercooler ~2.5x exhaust plenum, ~5 L @2.0 L] */
+    cl->exh.cfg.V_boost_m3      = 2.5 * pod->exhaust_plenum_vol_m3;
     cl->exh.cfg.J_turbo_kgm2    = pod->j_turbo_kgm2;
     cl->exh.cfg.A_turb_eff_m2   = pod->a_turb_eff_m2;
     cl->exh.cfg.A_wg_max_m2     = pod->a_wg_max_m2;

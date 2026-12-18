@@ -931,7 +931,7 @@
         <div class="brand-dot" id="run-dot"></div>
         <div>
           <h1>Engine Digital Twin // WASM C99 Diagnostic Bench</h1>
-          <small id="sub-meta">Zero-Copy Float64Array · Phase 5C Closed-Loop (50 µs) · Offline</small>
+          <small id="sub-meta">Unified High-Fidelity Closed-Loop Plant (NASA-7 + 1D Euler + Map Turbo + OBD-II)</small>
         </div>
       </div>
       <div class="status-strip">
@@ -1156,9 +1156,8 @@
             <div class="field">
               <label for="sel-physics">Physics / Bench Mode</label>
               <select id="sel-physics">
-                <option value="2" selected>Phase 5C: Full Closed-Loop (SI/CI + Harness + OBD-II)</option>
-                <option value="0">Legacy: Fast MVEM</option>
-                <option value="1">Legacy: Full 0D+1D Euler</option>
+                <option value="unified-1d" data-enable-1d-euler="1" selected>Unified High-Fidelity: 1D Euler + NASA-7 + Turbo Map (Full)</option>
+                <option value="unified-0d" data-enable-1d-euler="0">Unified Closed-Loop: 0D Fast (NASA-7 + Turbo Map)</option>
               </select>
             </div>
 
@@ -1190,9 +1189,9 @@
               <input type="range" id="sld-brake" min="0" max="250" step="1" value="0" />
             </div>
 
-            <div class="slider-wrap" id="wrap-boost-slider">
+            <div class="slider-wrap" id="wrap-boost-slider" style="display:none" aria-hidden="true">
               <div class="slider-head">
-                <span>Boost Target (Legacy MVEM)</span>
+                <span>Boost Target</span>
                 <span id="val-boost">1.60 bar</span>
               </div>
               <input type="range" id="sld-boost" min="1.00" max="2.60" step="0.02" value="1.60" />
@@ -1420,7 +1419,7 @@
                   <span class="sil-val" id="sil-o2-v">2.50 V</span>
                 </div>
               </div>
-              <div class="sil-faults" id="legacy-sil-faults">
+              <div class="sil-faults" id="legacy-sil-faults" style="display:none" aria-hidden="true">
                 <div class="sil-fault-row">
                   <span style="color:var(--muted);">Quick MAP Socket Fault</span>
                   <div class="btn-row">

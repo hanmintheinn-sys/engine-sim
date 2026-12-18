@@ -105,6 +105,7 @@ typedef struct {
     double  m_air_kg;
     double  m_fuel_unburned_kg;
     double  m_burned_kg;
+    double  m_fuel_port_rev_kg;
     double  T_cyl_K;
     double  p_cyl_pa;
 

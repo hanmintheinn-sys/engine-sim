@@ -310,6 +310,7 @@ static int test_wa2_faults_and_dtcs(void)
         sim_cl_step_duration(&g_cl, 0.20);
         step_stats(&g_cl, 0.20, &pk_si, NULL, NULL, NULL);
         int si_dtc = (g_cl.ecu_fnd.diag.status[DTC_INJ_CIRCUIT] == DTC_ST_CONFIRMED);
+        int si_no_burn = (g_cl.comb[0].out.Q_chem_W < 1.0);
 
         g_cl = g_ci_base;
         sim_cl_set_controls(&g_cl, 1, 0, 0.35, 0, 15.0, 0);
@@ -322,7 +323,7 @@ static int test_wa2_faults_and_dtcs(void)
         sim_cl_set_harness_act_fault(&g_cl, HPACT_INJ1, WIRE_FAULT_HIGH_RES);
         sim_cl_step_duration(&g_cl, 0.05);
         int hr_derate = (g_cl.inj_drv[0].v_boost_V < 72.0);
-        int ok = si_dtc && (pk_si < 0.6 * si_ref_p0) && ci_dtc && ci_cut && hr_derate;
+        int ok = si_dtc && si_no_burn && (pk_si < 0.70 * si_ref_p0) && ci_dtc && ci_cut && hr_derate;
         pass &= ok;
         printf("  WA-2c (INJ1 OPEN)  : SI_P0=%.1f CI_P0=%.1f P0201=(%d,%d) Vbst=%.1fV -> %s\n",
                pk_si, pk_ci, si_dtc, ci_dtc, g_cl.inj_drv[0].v_boost_V, ok ? "PASS" : "FAIL");

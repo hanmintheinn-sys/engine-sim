@@ -2,6 +2,7 @@
 #define CORE_EXHAUST_TURBO_H
 
 #include <stdint.h>
+#include "core_turbo.h"
 
 /* ============================================================================
  * Exhaust, Turbocharger, Wastegate, EGR, O2/EGT & Catalyst Foundation
@@ -21,7 +22,8 @@ typedef struct {
     double  eta_comp;            /* -, compressor isentropic eff (~0.74)      */
     double  k_pr_speed;          /* -, PR = 1 + k_pr * (w / w_ref)^2          */
     double  omega_pr_ref;        /* rad/s, reference shaft speed (12000 rad/s)*/
-    double  pr_comp_max;         /* -, max compressor pressure ratio (3.2)    */
+    double  pr_comp_max;         /* -, compressor map PR scale (3.2)          */
+    double  V_boost_m3;          /* m^3, charge pipe + intercooler volume     */
 
     /* Wastegate */
     double  A_wg_max_m2;         /* m^2, max wastegate bypass area            */
@@ -77,12 +79,15 @@ typedef struct {
     double  v_o2_wb_V;           /* V, wideband O2 linear output (0.5..4.5 V) */
     double  v_egt_V;             /* V, K-type EGT thermocouple voltage        */
     int32_t overboost_flag;      /* 1 if p_boost_pa > p_overboost_pa          */
-    int32_t _pad0;
+    int32_t surge_flag;          /* 1 if core_turbo SIM_WARN_TURBO_SURGE set  */
 } ExhaustSocketOut;
 
 typedef struct {
     ExhaustTurboCfg  cfg;
+    TurboState       tc;         /* M9-C: Map-based compressor/turbine/IC + RK4 */
     double           p_exh_man_pa;
+    double           p_boost_pa; /* Pa (abs), boost-plenum state (mass balance) */
+    double           m_boost_kg; /* kg, boost-plenum trapped air mass           */
     double           omega_turbo_rads;
     ExhaustSocketOut out;
 } ExhaustTurboState;
